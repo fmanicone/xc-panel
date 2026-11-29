@@ -15,6 +15,7 @@ import multer from "multer";
 import { registerWireguardRoutes, wgApiResponse } from "./wireguard";
 import { registerPublicPages } from "./public-pages";
 import { registerDemoPlaylistRoutes } from "./demo-playlist";
+import { registerInboxRoutes } from "./inbox";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -144,6 +145,9 @@ export async function registerRoutes(
     },
   }));
 
+  // Tutte le rotte di amministrazione richiedono il login: va registrato prima di qualsiasi rotta /api/admin.
+  app.use("/api/admin", requireAuth);
+
   // Serve uploads folder as static files
   const uploadsDir = path.join(process.cwd(), "uploads");
   if (!fs.existsSync(uploadsDir)) {
@@ -203,6 +207,7 @@ export async function registerRoutes(
 
   // VPN WireGuard per le app Vega (posizioni con i .conf del fornitore)
   registerPublicPages(app);
+  registerInboxRoutes(app);
   registerDemoPlaylistRoutes(app, requireAuth);
   registerWireguardRoutes(app, requireAuth);
 

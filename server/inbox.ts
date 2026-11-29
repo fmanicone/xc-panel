@@ -1,0 +1,166 @@
+import type { Express, Request, Response } from "express";
+import { z } from "zod";
+import { messagesDb } from "./sqlite";
+import { storage } from "./storage";
+import { sendMessageToUser } from "./mqtt";
+import { isTelegramConfigured, notifyTelegram } from "./telegram";
+
+// Messaggi che gli utenti inviano dall'app all'amministratore ("Contattaci").
+
+messagesDb.exec(`
+  CREATE TABLE IF NOT EXISTS inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    category TEXT NOT NULL,
+    details TEXT DEFAULT '',
+    device_id TEXT DEFAULT '',
+    device_model TEXT DEFAULT '',
+    app_version TEXT DEFAULT '',
+    ip TEXT DEFAULT '',
+    status TEXT DEFAULT 'new',
+    reply TEXT,
+    replied_at TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
+const CATEGORIES = {
+  renew: "Voglio rinnovare",
+  channel: "Un canale non funziona",
+  crash: "L'app si blocca",
+  contact: "Contattami",
+} as const;
+
+// Toglie i caratteri di controllo e limita la lunghezza.
+const clean = (max: number) =>
+  z.string().max(2000).optional().default("")
+    .transform((s) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max));
+
+const contactSchema = z.object({
+  username: z.string().trim().min(1).max(100).regex(/^[^\u0000-\u001f\u007f]+$/),
+  category: z.enum(["renew", "channel", "crash", "contact"]),
+  details: clean(500),
+  deviceId: clean(64),
+  model: clean(80),
+  version: clean(40),
+});
+
+const replySchema = z.object({ message: z.string().trim().min(1).max(1000) });
+
+// L'endpoint e' pubblico: limiti per utente, per IP e globale (in memoria, si azzerano al riavvio).
+const hits = new Map<string, number[]>();
+const MAX_UNREAD = 500;
+
+function overLimit(limits: [key: string, max: number, windowMs: number][]): boolean {
+  const now = Date.now();
+  const recent = limits.map(([key, , windowMs]) => (hits.get(key) ?? []).filter((t) => now - t < windowMs));
+  if (limits.some(([, max], i) => recent[i].length >= max)) return true;
+  limits.forEach(([key], i) => hits.set(key, [...recent[i], now]));
+  if (hits.size > 5000) hits.clear();
+  return false;
+}
+
+// Dietro il proxy l'ultimo valore di X-Forwarded-For e' quello aggiunto dal proxy; i precedenti li sceglie il client.
+function clientIp(req: Request): string {
+  const forwarded = req.headers["x-forwarded-for"]?.toString().split(",").pop()?.trim();
+  return forwarded || req.socket.remoteAddress || "";
+}
+
+// SQLite salva CURRENT_TIMESTAMP in UTC senza fuso.
+const toIso = (s: string | null) => (s ? `${s.replace(" ", "T")}Z` : null);
+
+const toApi = (r: any) => ({
+  id: r.id as number,
+  username: r.username as string,
+  category: r.category as string,
+  categoryLabel: CATEGORIES[r.category as keyof typeof CATEGORIES] ?? r.category,
+  details: r.details as string,
+  deviceModel: r.device_model as string,
+  appVersion: r.app_version as string,
+  status: r.status as "new" | "read",
+  reply: r.reply as string | null,
+  repliedAt: toIso(r.replied_at),
+  createdAt: toIso(r.created_at),
+});
+
+/** Le rotte /api/admin sono protette dal middleware di autenticazione registrato in routes.ts. */
+export function registerInboxRoutes(app: Express) {
+  app.post("/api/contact", (req: Request, res: Response) => {
+    const parsed = contactSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ status: "error", error: "invalid_request" });
+    const m = parsed.data;
+    const ip = clientIp(req);
+
+    const unread = (messagesDb.prepare("SELECT COUNT(*) c FROM inbox WHERE status = 'new'").get() as any).c;
+    if (
+      unread >= MAX_UNREAD ||
+      overLimit([
+        [`user:${m.username}`, 3, 10 * 60_000],
+        [`ip:${ip}`, 6, 10 * 60_000],
+        ["all", 60, 60 * 60_000],
+      ])
+    ) {
+      return res.status(429).json({ status: "error", error: "rate_limited" });
+    }
+
+    try {
+      messagesDb.prepare(
+        `INSERT INTO inbox (username, category, details, device_id, device_model, app_version, ip)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(m.username, m.category, m.details, m.deviceId, m.model, m.version, ip);
+    } catch (err) {
+      console.error("[Inbox] salvataggio fallito:", err);
+      return res.status(500).json({ status: "error", error: "server_error" });
+    }
+
+    void notifyTelegram(
+      [
+        `📩 ${m.username}${m.model ? `  (${m.model})` : ""}`,
+        CATEGORIES[m.category],
+        m.details,
+      ].filter(Boolean).join("\n"),
+    );
+
+    res.status(201).json({ status: "ok" });
+  });
+
+  app.get("/api/admin/inbox", (_req, res) => {
+    const rows = messagesDb.prepare("SELECT * FROM inbox ORDER BY id DESC LIMIT 1000").all();
+    const unread = (messagesDb.prepare("SELECT COUNT(*) c FROM inbox WHERE status = 'new'").get() as any).c;
+    res.json({ items: rows.map(toApi), unread, telegram: isTelegramConfigured() });
+  });
+
+  app.put("/api/admin/inbox/:id", (req, res) => {
+    const status = req.body?.status;
+    if (status !== "new" && status !== "read") return res.status(400).json({ message: "Invalid status" });
+    const result = messagesDb.prepare("UPDATE inbox SET status = ? WHERE id = ?").run(status, Number(req.params.id));
+    if (!result.changes) return res.status(404).json({ message: "Message not found" });
+    res.json({ success: true });
+  });
+
+  app.delete("/api/admin/inbox/:id", (req, res) => {
+    messagesDb.prepare("DELETE FROM inbox WHERE id = ?").run(Number(req.params.id));
+    res.status(204).send();
+  });
+
+  // La risposta diventa un nuovo messaggio utente (il piu' recente e' quello che l'app mostra) ed e' spinta subito via MQTT.
+  app.post("/api/admin/inbox/:id/reply", (req, res) => {
+    const parsed = replySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Message is required (max 1000 characters)" });
+    const id = Number(req.params.id);
+    const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
+    if (!row) return res.status(404).json({ message: "Message not found" });
+
+    try {
+      storage.createMessage({ username: row.username, message: parsed.data.message, status: "ACTIVE" });
+      const delivered = sendMessageToUser(row.username, parsed.data.message);
+      messagesDb.prepare(
+        "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(parsed.data.message, id);
+      res.json({ success: true, delivered });
+    } catch (err) {
+      console.error("[Inbox] risposta fallita:", err);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+}

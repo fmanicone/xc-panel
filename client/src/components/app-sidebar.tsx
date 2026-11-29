@@ -1,4 +1,6 @@
 import { Link, useLocation } from "wouter";
+import { useQuery } from "@tanstack/react-query";
+import { INBOX_KEY, type InboxData } from "@/pages/inbox";
 import {
   Sidebar,
   SidebarContent,
@@ -34,6 +36,7 @@ import {
   Image,
   Key,
   Heart,
+  Inbox,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -52,6 +55,7 @@ const configItems = [
 const communicationItems = [
   { title: "Announcements", url: "/announcement", icon: Megaphone },
   { title: "User Messages", url: "/messages", icon: MessageSquare },
+  { title: "Messaggi ricevuti", url: "/inbox", icon: Inbox },
   { title: "Broadcast Message", url: "/global-message", icon: Bell },
 ];
 
@@ -70,6 +74,7 @@ const systemItems = [
 
 export function AppSidebar() {
   const [location] = useLocation();
+  const { data: inbox } = useQuery<InboxData>({ queryKey: INBOX_KEY, refetchInterval: 30_000, staleTime: 0 });
 
   return (
     <Sidebar className="border-r border-sidebar-border">
@@ -147,6 +152,9 @@ export function AppSidebar() {
                     <Link href={item.url}>
                       <item.icon className="w-4 h-4" />
                       <span>{item.title}</span>
+                      {item.url === "/inbox" && !!inbox?.unread && (
+                        <Badge className="ml-auto" data-testid="badge-inbox-unread">{inbox.unread}</Badge>
+                      )}
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

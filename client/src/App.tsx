@@ -19,6 +19,7 @@ import DemoPlaylistPage from "@/pages/demo-playlist";
 import PlayerSettings from "@/pages/player-settings";
 import AnnouncementPage from "@/pages/announcement";
 import MessagesPage from "@/pages/messages";
+import InboxPage from "@/pages/inbox";
 import GlobalMessagePage from "@/pages/global-message";
 import SportsGuide from "@/pages/sports-guide";
 import ConnectedUsersPage from "@/pages/connected-users";
@@ -45,6 +46,7 @@ function Router() {
       <Route path="/player" component={PlayerSettings} />
       <Route path="/announcement" component={AnnouncementPage} />
       <Route path="/messages" component={MessagesPage} />
+      <Route path="/inbox" component={InboxPage} />
       <Route path="/global-message" component={GlobalMessagePage} />
       <Route path="/sports" component={SportsGuide} />
       <Route path="/users" component={ConnectedUsersPage} />
@@ -71,6 +73,7 @@ const pageTitles: Record<string, string> = {
   "/player": "Player & Language",
   "/announcement": "Announcements",
   "/messages": "User Messages",
+  "/inbox": "Messaggi ricevuti",
   "/global-message": "Broadcast Message",
   "/sports": "Sports Guide",
   "/users": "Connected Users",

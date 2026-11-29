@@ -6,7 +6,8 @@ import { mainDb } from "./sqlite";
  * e per la revisione degli store. Modificabile dal pannello, pubblica su /demo.m3u.
  */
 
-export const DEFAULT_DEMO_M3U = `#EXTM3U
+/** Prima versione (senza locandine): se in archivio c'e' ancora questa, viene aggiornata alla nuova. */
+const OLD_DEMO_M3U_V1 = `#EXTM3U
 #EXTINF:-1 tvg-id="nasa" group-title="News & Science",NASA TV
 https://ntv1.akamaized.net/hls/live/2014075/NASA-NTV1-HLS/master.m3u8
 #EXTINF:-1 tvg-id="dw" group-title="News & Science",DW
@@ -25,6 +26,27 @@ https://archive.org/download/Sintel/sintel-2048-surround_512kb.mp4
 https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
 `;
 
+export const DEFAULT_DEMO_M3U = `#EXTM3U
+#EXTINF:-1 tvg-id="dw" group-title="News",DW
+https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8
+#EXTINF:-1 tvg-id="france24en" group-title="News",France 24 English
+https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_5000.m3u8
+#EXTINF:-1 tvg-id="france24fr" group-title="News",France 24 Français
+https://live.france24.com/hls/live/2037179/F24_FR_HI_HLS/master_5000.m3u8
+#EXTINF:-1 tvg-id="trtworld" group-title="News",TRT World
+https://tv-trtworld.medya.trt.com.tr/master.m3u8
+#EXTINF:-1 tvg-id="redbulltv" group-title="Sport & Lifestyle",Red Bull TV
+https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8
+#EXTINF:-1 tvg-logo="https://commons.wikimedia.org/wiki/Special:FilePath/Big_buck_bunny_poster_big.jpg?width=400" group-title="Open Movies (Blender Foundation)",Big Buck Bunny
+http://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4
+#EXTINF:-1 tvg-logo="https://commons.wikimedia.org/wiki/Special:FilePath/Elephants_Dream_s5_both.jpg?width=400" group-title="Open Movies (Blender Foundation)",Elephants Dream
+https://download.blender.org/ED/elephantsdream-720-h264-st-aac.mov
+#EXTINF:-1 tvg-logo="https://commons.wikimedia.org/wiki/Special:FilePath/Sintel_poster.jpg?width=400" group-title="Open Movies (Blender Foundation)",Sintel
+https://download.blender.org/durian/movies/Sintel.2010.1080p.mkv
+#EXTINF:-1 tvg-logo="https://mango.blender.org/wp-content/uploads/2013/05/01_thom_celia_bridge.jpg" group-title="Open Movies (Blender Foundation)",Tears of Steel
+https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+`;
+
 mainDb.exec(`
   CREATE TABLE IF NOT EXISTS demo_playlist (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -33,6 +55,7 @@ mainDb.exec(`
   );
 `);
 mainDb.prepare("INSERT OR IGNORE INTO demo_playlist (id, content) VALUES (1, ?)").run(DEFAULT_DEMO_M3U);
+mainDb.prepare("UPDATE demo_playlist SET content = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND content = ?").run(DEFAULT_DEMO_M3U, OLD_DEMO_M3U_V1);
 
 function getDemo(): { content: string; updatedAt: string | null } {
   const r = mainDb.prepare("SELECT content, updated_at FROM demo_playlist WHERE id = 1").get() as any;
