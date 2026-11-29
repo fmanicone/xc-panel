@@ -21,7 +21,7 @@ export type InboxItem = {
   deviceModel: string;
   appVersion: string;
   status: "new" | "read";
-  replies: { text: string; source: "panel" | "telegram" | null; createdAt: string | null }[];
+  replies: { text: string; source: "panel" | "telegram" | "user" | null; createdAt: string | null }[];
   createdAt: string | null;
 };
 
@@ -29,7 +29,7 @@ export type InboxData = { items: InboxItem[]; unread: number; telegram: boolean 
 
 export const INBOX_KEY = ["/api/admin/inbox"];
 
-const SOURCES = { panel: "pannello", telegram: "Telegram" };
+const SOURCES = { panel: "Assistenza (da pannello)", telegram: "Assistenza (da Telegram)" };
 
 const formatDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" }) : "";
@@ -155,9 +155,12 @@ export default function InboxPage() {
               {m.replies.length > 0 && (
                 <div className="border-l-2 pl-3 space-y-2" data-testid="inbox-replies">
                   {m.replies.map((r, index) => (
-                    <div key={index} className="text-sm">
+                    <div key={index} className={r.source === "user" ? "text-sm rounded-md bg-muted p-2" : "text-sm"}>
                       <p className="text-xs text-muted-foreground">
-                        {[formatDate(r.createdAt), r.source && `da ${SOURCES[r.source]}`].filter(Boolean).join(" · ")}
+                        {[
+                          formatDate(r.createdAt),
+                          r.source === "user" ? m.username : r.source ? SOURCES[r.source] : "Assistenza",
+                        ].filter(Boolean).join(" · ")}
                       </p>
                       <p className="whitespace-pre-wrap break-words">{r.text}</p>
                     </div>

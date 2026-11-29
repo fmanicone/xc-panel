@@ -41,7 +41,9 @@ messagesDb.exec(`
     WHERE reply IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_replies r WHERE r.inbox_id = inbox.id);
 `);
 
+/** "user" = risposta dell'utente dall'app; le altre due sono dell'assistenza. */
 export type ReplySource = "panel" | "telegram";
+type MessageSource = ReplySource | "user";
 
 // Notifiche Telegram collegate al messaggio ricevuto: rispondendo a una di queste si scrive all'utente.
 messagesDb.exec(`
@@ -115,14 +117,23 @@ const contactSchema = z.object({
   // Per le segnalazioni la descrizione del problema e' obbligatoria.
   .refine((m) => !NEEDS_DETAILS.includes(m.category) || m.details.length > 0, { message: "details is required" });
 
+const replySchema = z.object({ message: z.string().trim().min(1).max(1000) });
+
 const historySchema = z.object({
   username: z.string().trim().min(1).max(100),
   password: z.string().min(1).max(200),
 });
 
-const HISTORY_ITEMS = 30;
+const userReplySchema = historySchema.extend({
+  id: z.number().int().positive(),
+  message: clean(500),
+}).refine((m) => m.message.length > 0, { message: "message is required" });
 
-const replySchema = z.object({ message: z.string().trim().min(1).max(1000) });
+const HISTORY_ITEMS = 30;
+// Le conversazioni con l'attivita' piu' recente (apertura o ultima risposta) vengono per prime.
+const BY_ACTIVITY = `ORDER BY COALESCE(
+  (SELECT MAX(r.created_at) FROM inbox_replies r WHERE r.inbox_id = inbox.id), inbox.created_at
+) DESC, inbox.id DESC`;
 
 // L'endpoint e' pubblico: limiti per utente, per IP e globale (in memoria, si azzerano al riavvio).
 const hits = new Map<string, number[]>();
@@ -137,6 +148,35 @@ function overLimit(limits: [key: string, max: number, windowMs: number][]): bool
   return false;
 }
 
+/** Toglie l'ultimo conteggio: i limiti sulle password errate non devono pesare su chi accede correttamente. */
+function refund(keys: string[]) {
+  keys.forEach((key) => hits.get(key)?.pop());
+}
+
+/**
+ * Verifica la password per le richieste dell'utente. Se non va bene risponde e restituisce false.
+ * Due limiti: uno basso sui tentativi falliti (contro chi indovina), uno largo sull'uso normale.
+ */
+async function authorizeUser(req: Request, res: Response, username: string, password: string): Promise<boolean> {
+  const ip = clientIp(req);
+  const failures = [`fail-user:${username}`, `fail-ip:${ip}`];
+  if (
+    overLimit([[failures[0], 10, 10 * 60_000], [failures[1], 20, 10 * 60_000]]) ||
+    overLimit([[`auth-user:${username}`, 120, 10 * 60_000], [`auth-ip:${ip}`, 200, 10 * 60_000]])
+  ) {
+    res.status(429).json({ status: "error", error: "rate_limited" });
+    return false;
+  }
+  const check = await checkCredentials(username, password);
+  if (check === "ok") {
+    refund(failures);
+    return true;
+  }
+  if (check === "unavailable") refund(failures);
+  res.status(check === "denied" ? 401 : 502).json({ status: "error", error: check });
+  return false;
+}
+
 // Dietro il proxy l'ultimo valore di X-Forwarded-For e' quello aggiunto dal proxy; i precedenti li sceglie il client.
 function clientIp(req: Request): string {
   const forwarded = req.headers["x-forwarded-for"]?.toString().split(",").pop()?.trim();
@@ -146,7 +186,7 @@ function clientIp(req: Request): string {
 // SQLite salva CURRENT_TIMESTAMP in UTC senza fuso.
 const toIso = (s: string | null) => (s ? `${s.replace(" ", "T")}Z` : null);
 
-type ReplyRow = { inbox_id: number; text: string; source: ReplySource | null; created_at: string | null };
+type ReplyRow = { inbox_id: number; text: string; source: MessageSource | null; created_at: string | null };
 
 const toApi = (r: any, replies: ReplyRow[]) => ({
   id: r.id as number,
@@ -211,36 +251,26 @@ export function registerInboxRoutes(app: Express) {
     res.status(201).json({ status: "ok" });
   });
 
-  // Storico per l'utente: i suoi messaggi e le risposte, solo dopo aver verificato la password.
+  // Conversazioni per l'utente: i suoi messaggi e le risposte, solo dopo aver verificato la password.
   // POST perche' le credenziali non devono comparire nell'indirizzo (e quindi nei log del proxy).
   app.post("/api/contact/history", async (req: Request, res: Response) => {
     res.set("Cache-Control", "no-store");
     const parsed = historySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ status: "error", error: "invalid_request" });
     const { username, password } = parsed.data;
-    // Il limite frena anche i tentativi di indovinare le password.
-    if (overLimit([
-      [`history-user:${username}`, 20, 10 * 60_000],
-      [`history-ip:${clientIp(req)}`, 30, 10 * 60_000],
-    ])) {
-      return res.status(429).json({ status: "error", error: "rate_limited" });
-    }
 
     try {
-      const check = await checkCredentials(username, password);
-      if (check === "denied") return res.status(401).json({ status: "error", error: "denied" });
-      if (check === "unavailable") return res.status(502).json({ status: "error", error: "unavailable" });
-
+      if (!(await authorizeUser(req, res, username, password))) return;
       const rows = messagesDb.prepare(
-        "SELECT * FROM inbox WHERE username = ? ORDER BY id DESC LIMIT ?",
+        `SELECT * FROM inbox WHERE username = ? ${BY_ACTIVITY} LIMIT ?`,
       ).all(username, HISTORY_ITEMS) as any[];
       const replies = messagesDb.prepare("SELECT * FROM inbox_replies WHERE inbox_id = ? ORDER BY id");
-      // Solo cio' che serve all'app: niente IP, dispositivo o provenienza della risposta.
+      // Solo cio' che serve all'app: niente IP, dispositivo o provenienza (pannello o Telegram).
       const items = rows.map((r) => {
         const m = toApi(r, replies.all(r.id) as ReplyRow[]);
         return {
           id: m.id, category: m.category, categoryLabel: m.categoryLabel, details: m.details, createdAt: m.createdAt,
-          replies: m.replies.map((x) => ({ text: x.text, createdAt: x.createdAt })),
+          replies: m.replies.map((x) => ({ text: x.text, createdAt: x.createdAt, fromUser: x.source === "user" })),
         };
       });
       res.json({ status: "ok", items });
@@ -250,8 +280,47 @@ export function registerInboxRoutes(app: Express) {
     }
   });
 
+  // L'utente risponde in una sua conversazione: torna "non letta" e arriva la notifica Telegram.
+  app.post("/api/contact/reply", async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    const parsed = userReplySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ status: "error", error: "invalid_request" });
+    const { username, password, id, message } = parsed.data;
+
+    try {
+      if (!(await authorizeUser(req, res, username, password))) return;
+      // La conversazione deve essere di chi scrive.
+      const row = messagesDb.prepare("SELECT category FROM inbox WHERE id = ? AND username = ?").get(id, username) as
+        { category: string } | undefined;
+      if (!row) return res.status(404).json({ status: "error", error: "not_found" });
+      if (overLimit([[`user:${username}`, 10, 10 * 60_000], ["all", 120, 60 * 60_000]])) {
+        return res.status(429).json({ status: "error", error: "rate_limited" });
+      }
+      messagesDb.transaction(() => {
+        messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, 'user')").run(id, message);
+        messagesDb.prepare("UPDATE inbox SET status = 'new' WHERE id = ?").run(id);
+      })();
+
+      void notifyTelegram(
+        [
+          `💬 ${username} ha risposto`,
+          CATEGORIES[row.category as keyof typeof CATEGORIES] ?? row.category,
+          message,
+          "\n↩️ Usa «Rispondi» su questo messaggio per scrivere all'utente.",
+        ].join("\n"),
+      )
+        .then((sent) => linkTelegramMessage(sent, id))
+        .catch((err) => console.error("[Inbox] collegamento Telegram fallito:", err));
+
+      res.status(201).json({ status: "ok" });
+    } catch (err) {
+      console.error("[Inbox] risposta dell'utente non salvata:", (err as Error).message);
+      res.status(500).json({ status: "error", error: "server_error" });
+    }
+  });
+
   app.get("/api/admin/inbox", (_req, res) => {
-    const rows = messagesDb.prepare("SELECT * FROM inbox ORDER BY id DESC LIMIT 1000").all();
+    const rows = messagesDb.prepare(`SELECT * FROM inbox ${BY_ACTIVITY} LIMIT 1000`).all();
     const unread = (messagesDb.prepare("SELECT COUNT(*) c FROM inbox WHERE status = 'new'").get() as any).c;
     const history = new Map<number, ReplyRow[]>();
     for (const reply of messagesDb.prepare("SELECT * FROM inbox_replies ORDER BY id").all() as ReplyRow[]) {
