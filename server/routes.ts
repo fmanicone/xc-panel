@@ -16,6 +16,7 @@ import { registerWireguardRoutes, wgApiResponse } from "./wireguard";
 import { registerPublicPages } from "./public-pages";
 import { registerDemoPlaylistRoutes } from "./demo-playlist";
 import { registerInboxRoutes } from "./inbox";
+import { registerTelegramRoutes } from "./telegram";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -208,6 +209,7 @@ export async function registerRoutes(
   // VPN WireGuard per le app Vega (posizioni con i .conf del fornitore)
   registerPublicPages(app);
   registerInboxRoutes(app);
+  registerTelegramRoutes(app);
   registerDemoPlaylistRoutes(app, requireAuth);
   registerWireguardRoutes(app, requireAuth);
 

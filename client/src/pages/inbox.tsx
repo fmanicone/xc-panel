@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { Link } from "wouter";
 import { Check, Loader2, Reply, Search, Trash2, User } from "lucide-react";
 
 export type InboxItem = {
@@ -99,7 +100,10 @@ export default function InboxPage() {
           Messaggi inviati dagli utenti dall'app. Lo username è quello dichiarato dall'app e non è verificato.
         </p>
         {data && !data.telegram && (
-          <p className="text-sm text-muted-foreground mt-1">Notifiche Telegram non configurate.</p>
+          <p className="text-sm text-muted-foreground mt-1">
+            Notifiche Telegram non configurate.{" "}
+            <Link href="/telegram" className="underline">Configurale qui</Link>.
+          </p>
         )}
       </div>
 

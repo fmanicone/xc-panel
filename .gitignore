@@ -78,3 +78,6 @@ tmp/
 temp/
 .cache/
 
+
+# Token del bot Telegram
+data/telegram.json

@@ -20,6 +20,7 @@ import PlayerSettings from "@/pages/player-settings";
 import AnnouncementPage from "@/pages/announcement";
 import MessagesPage from "@/pages/messages";
 import InboxPage from "@/pages/inbox";
+import TelegramPage from "@/pages/telegram";
 import GlobalMessagePage from "@/pages/global-message";
 import SportsGuide from "@/pages/sports-guide";
 import ConnectedUsersPage from "@/pages/connected-users";
@@ -47,6 +48,7 @@ function Router() {
       <Route path="/announcement" component={AnnouncementPage} />
       <Route path="/messages" component={MessagesPage} />
       <Route path="/inbox" component={InboxPage} />
+      <Route path="/telegram" component={TelegramPage} />
       <Route path="/global-message" component={GlobalMessagePage} />
       <Route path="/sports" component={SportsGuide} />
       <Route path="/users" component={ConnectedUsersPage} />
@@ -74,6 +76,7 @@ const pageTitles: Record<string, string> = {
   "/announcement": "Announcements",
   "/messages": "User Messages",
   "/inbox": "Messaggi ricevuti",
+  "/telegram": "Telegram",
   "/global-message": "Broadcast Message",
   "/sports": "Sports Guide",
   "/users": "Connected Users",
