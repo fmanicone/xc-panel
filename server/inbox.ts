@@ -3,6 +3,7 @@ import { z } from "zod";
 import { messagesDb } from "./sqlite";
 import { storage } from "./storage";
 import { sendMessageToUser } from "./mqtt";
+import { checkCredentials } from "./portal-auth";
 import { isTelegramConfigured, notifyTelegram, type SentMessage } from "./telegram";
 
 // Messaggi che gli utenti inviano dall'app all'amministratore ("Contattaci").
@@ -114,6 +115,13 @@ const contactSchema = z.object({
   // Per le segnalazioni la descrizione del problema e' obbligatoria.
   .refine((m) => !NEEDS_DETAILS.includes(m.category) || m.details.length > 0, { message: "details is required" });
 
+const historySchema = z.object({
+  username: z.string().trim().min(1).max(100),
+  password: z.string().min(1).max(200),
+});
+
+const HISTORY_ITEMS = 30;
+
 const replySchema = z.object({ message: z.string().trim().min(1).max(1000) });
 
 // L'endpoint e' pubblico: limiti per utente, per IP e globale (in memoria, si azzerano al riavvio).
@@ -201,6 +209,45 @@ export function registerInboxRoutes(app: Express) {
       .catch((err) => console.error("[Inbox] collegamento Telegram fallito:", err));
 
     res.status(201).json({ status: "ok" });
+  });
+
+  // Storico per l'utente: i suoi messaggi e le risposte, solo dopo aver verificato la password.
+  // POST perche' le credenziali non devono comparire nell'indirizzo (e quindi nei log del proxy).
+  app.post("/api/contact/history", async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    const parsed = historySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ status: "error", error: "invalid_request" });
+    const { username, password } = parsed.data;
+    // Il limite frena anche i tentativi di indovinare le password.
+    if (overLimit([
+      [`history-user:${username}`, 20, 10 * 60_000],
+      [`history-ip:${clientIp(req)}`, 30, 10 * 60_000],
+    ])) {
+      return res.status(429).json({ status: "error", error: "rate_limited" });
+    }
+
+    try {
+      const check = await checkCredentials(username, password);
+      if (check === "denied") return res.status(401).json({ status: "error", error: "denied" });
+      if (check === "unavailable") return res.status(502).json({ status: "error", error: "unavailable" });
+
+      const rows = messagesDb.prepare(
+        "SELECT * FROM inbox WHERE username = ? ORDER BY id DESC LIMIT ?",
+      ).all(username, HISTORY_ITEMS) as any[];
+      const replies = messagesDb.prepare("SELECT * FROM inbox_replies WHERE inbox_id = ? ORDER BY id");
+      // Solo cio' che serve all'app: niente IP, dispositivo o provenienza della risposta.
+      const items = rows.map((r) => {
+        const m = toApi(r, replies.all(r.id) as ReplyRow[]);
+        return {
+          id: m.id, category: m.category, categoryLabel: m.categoryLabel, details: m.details, createdAt: m.createdAt,
+          replies: m.replies.map((x) => ({ text: x.text, createdAt: x.createdAt })),
+        };
+      });
+      res.json({ status: "ok", items });
+    } catch (err) {
+      console.error("[Inbox] storico non disponibile:", (err as Error).message);
+      res.status(500).json({ status: "error", error: "server_error" });
+    }
   });
 
   app.get("/api/admin/inbox", (_req, res) => {
