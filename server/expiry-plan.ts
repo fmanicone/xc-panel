@@ -54,6 +54,9 @@ export const daysBetween = (from: string, to: string) =>
 
 export type UserState = "due" | "later" | "expired";
 
+/** La data scritta in un avviso (la prima che compare nel testo). */
+const reminderDate = (text: string) => new RegExp(DATE).exec(text)?.[0] ?? null;
+
 export function planUser(
   username: string, expiry: { iso: string; display: string }, messages: PlanMessage[], options: PlanOptions,
 ): { state: UserState; actions: Action[] } {
@@ -62,12 +65,16 @@ export function planUser(
   if (left < 0) return { state: "expired", actions: [] };
 
   const reminders = messages.filter((m) => isExpiryReminder(m.message, options.template));
+  // Un avviso con la scadenza attuale e' corretto, qualunque sia la distanza: non si tocca, nemmeno se doppio.
+  const correct = (m: PlanMessage) => reminderDate(m.message) === expiry.display && !/scaduto/i.test(m.message);
+  const stale = reminders.filter((m) => !correct(m));
   const withApp = (m: PlanMessage) => m.message.includes(APP_NOTICE);
   const appPart = (m: PlanMessage) => m.message.slice(m.message.indexOf(APP_NOTICE));
   const actions: Action[] = [];
 
+  // Oltre il periodo di avviso: si tolgono solo gli avvisi con una data superata dal rinnovo.
   if (left > options.days) {
-    for (const m of reminders) {
+    for (const m of stale) {
       actions.push(withApp(m)
         ? { type: "update", id: m.id, username, text: appPart(m), reason: `renewed until ${expiry.display}` }
         : { type: "delete", id: m.id, username, reason: `renewed until ${expiry.display}` });
@@ -75,16 +82,15 @@ export function planUser(
     return { state: "later", actions };
   }
 
-  // Un avviso attivo con la data giusta basta; gli altri sono superati.
-  const current = reminders.find(
-    (m) => m.status === "ACTIVE" && m.message.includes(expiry.display) && !/scaduto/i.test(m.message),
-  );
-  for (const m of reminders) {
-    if (m === current) continue;
-    actions.push({ type: "delete", id: m.id, username, reason: "outdated reminder" });
+  const covered = reminders.some((m) => correct(m) && m.status === "ACTIVE");
+  const combined = covered ? undefined : stale.find(withApp);
+  for (const m of stale) {
+    // La comunicazione sulla nuova app non si perde: o passa nel nuovo avviso, o resta senza la scadenza.
+    actions.push(withApp(m) && m !== combined
+      ? { type: "update", id: m.id, username, text: appPart(m), reason: `date changed: now ${expiry.display}` }
+      : { type: "delete", id: m.id, username, reason: `date changed: now ${expiry.display}` });
   }
-  if (!current) {
-    const combined = reminders.find(withApp);
+  if (!covered) {
     const text = combined
       ? `IL TUO ACCOUNT SCADE IL ${expiry.display}\nContattami per rinnovare.\n\n${appPart(combined)}`
       : renderReminder(options.template, username, expiry.display);
