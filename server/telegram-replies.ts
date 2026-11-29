@@ -62,28 +62,28 @@ async function handle(botId: string, configuredChat: string, message: Message) {
     const sameCustomer = linked !== null && usernameOf(linked) === customer;
     inboxId = sameCustomer ? linked : latestRequestOf(customer);
     if (inboxId === null) {
-      await answer("⚠️ Non inviato: le richieste di questo cliente sono state eliminate dal pannello.");
+      await answer("⚠️ Not sent: this customer's requests were deleted from the panel.");
       return;
     }
   } else {
     if (!chosen) {
-      await answer("Per scrivere a un utente apri la sua chat, oppure usa «Rispondi» sul suo messaggio.");
+      await answer("To write to a user open their chat, or use \"Reply\" on their message.");
       return;
     }
     inboxId = linked;
     if (inboxId === null) {
-      await answer("⚠️ Non so a quale utente si riferisce questo messaggio. Rispondi dal pannello.");
+      await answer("⚠️ I don't know which user this message refers to. Reply from the panel.");
       return;
     }
   }
 
   const reply = text?.trim();
   if (!reply) {
-    await answer("⚠️ Non inviato: si possono mandare solo messaggi di testo.");
+    await answer("⚠️ Not sent: only text messages can be sent.");
     return;
   }
   if (reply.length > MAX_REPLY) {
-    await answer(`⚠️ Non inviato: massimo ${MAX_REPLY} caratteri.`);
+    await answer(`⚠️ Not sent: ${MAX_REPLY} characters maximum.`);
     return;
   }
   let result: ReturnType<typeof replyToInbox>;
@@ -92,20 +92,20 @@ async function handle(botId: string, configuredChat: string, message: Message) {
     result = replyToInbox(inboxId, reply, "telegram", !customer);
   } catch (err) {
     console.error("[Telegram] risposta non salvata:", err);
-    await answer("⚠️ Non inviato: errore del pannello. Riprova.");
+    await answer("⚠️ Not sent: panel error. Try again.");
     return;
   }
   if (!result) {
-    await answer("⚠️ Non inviato: il messaggio è stato eliminato dal pannello.");
+    await answer("⚠️ Not sent: the message was deleted from the panel.");
     return;
   }
   const label = categoryLabel(result.category);
   const confirmation = await answer(
     customer
-      ? `✅ ${result.delivered ? "Inviata" : "Salvata, la vedrà appena apre l'app"} · ${label}`
+      ? `✅ ${result.delivered ? "Sent" : "Saved, delivered when the app is opened"} · ${label}`
       : result.delivered
-        ? `✅ Risposta inviata a ${result.username}.`
-        : `✅ Risposta salvata per ${result.username}: la vedrà appena apre l'app.`,
+        ? `✅ Reply sent to ${result.username}.`
+        : `✅ Reply saved for ${result.username}: delivered when the app is opened.`,
   );
   // Anche rispondendo alla conferma si scrive sulla stessa richiesta.
   linkTelegramMessage(confirmation, inboxId);

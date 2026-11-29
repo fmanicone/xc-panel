@@ -15,7 +15,7 @@ import multer from "multer";
 import { registerWireguardRoutes, wgApiResponse } from "./wireguard";
 import { registerPublicPages } from "./public-pages";
 import { registerDemoPlaylistRoutes } from "./demo-playlist";
-import { registerInboxRoutes } from "./inbox";
+import { registerInboxRoutes, replyMessageIds } from "./inbox";
 import { registerTelegramRoutes } from "./telegram";
 import { startTelegramReplies } from "./telegram-replies";
 import * as fs from "fs";
@@ -383,8 +383,9 @@ export async function registerRoutes(
 
   app.get(api.messages.list.path, (req, res) => {
     try {
-      const messages = storage.getMessages();
-      res.json(messages);
+      // Le risposte alle conversazioni si vedono in "Inbox", non qui.
+      const replies = replyMessageIds();
+      res.json(storage.getMessages().filter((m) => !replies.has(m.id)));
     } catch (err) {
       res.status(500).json({ message: "Internal server error" });
     }

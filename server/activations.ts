@@ -194,7 +194,7 @@ export function registerActivationRoutes(
     const b = req.body || {};
     const kind: "mac" | "code" = b.kind === "code" ? "code" : "mac";
     const identifier = kind === "mac" ? normalizeMac(b.identifier) : (b.identifier ? normalizeCode(b.identifier) : generateCode());
-    if (!identifier) return res.status(400).json({ message: kind === "mac" ? "MAC non valido (12 cifre esadecimali)" : "Codice non valido (4-64 caratteri A-Z 0-9 _ -)" });
+    if (!identifier) return res.status(400).json({ message: kind === "mac" ? "Invalid MAC (12 hexadecimal digits)" : "Invalid code (4-64 characters A-Z 0-9 _ -)" });
     const username = String(b.username || "").trim();
     const password = String(b.password || "").trim();
     if (!username || !password) return res.status(400).json({ message: "Line username and password are required" });

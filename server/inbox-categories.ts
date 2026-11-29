@@ -1,10 +1,10 @@
-/** Richieste che l'utente puo' scegliere in "Contattaci". */
+/** Richieste che l'utente puo' scegliere in "Contattaci". Le app traducono dal codice. */
 export const CATEGORIES = {
-  renew: "Voglio rinnovare",
-  channel: "Un canale non funziona",
-  crash: "L'app si blocca",
-  contact: "Contattami",
-  friend: "Presenta un amico",
+  renew: "I want to renew",
+  channel: "A channel is not working",
+  crash: "The app freezes",
+  contact: "Please contact me",
+  friend: "Refer a friend",
 } as const;
 
 export const categoryLabel = (code: string) => CATEGORIES[code as keyof typeof CATEGORIES] ?? code;

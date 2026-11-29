@@ -44,6 +44,35 @@ messagesDb.exec(`
 `);
 
 /** "user" = risposta dell'utente dall'app; le altre due sono dell'assistenza. */
+// La risposta arriva all'app come messaggio utente. Quel messaggio fa parte della conversazione: ne esiste uno solo
+// per utente e non compare nell'elenco "User Messages".
+messagesDb.exec(`
+  CREATE TABLE IF NOT EXISTS inbox_reply_messages (message_id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+  -- Quelli creati prima di questa tabella.
+  INSERT OR IGNORE INTO inbox_reply_messages (message_id, username)
+    SELECT m.id, m.username FROM messages m
+    JOIN inbox i ON i.username = m.username
+    JOIN inbox_replies r ON r.inbox_id = i.id AND r.text = m.message AND COALESCE(r.source, '') <> 'user';
+`);
+
+export function replyMessageIds(): Set<number> {
+  const rows = messagesDb.prepare("SELECT message_id FROM inbox_reply_messages").all() as { message_id: number }[];
+  return new Set(rows.map((r) => r.message_id));
+}
+
+/** Toglie i messaggi di risposta di un utente: tutti, oppure solo quelli con uno dei testi indicati. */
+function removeReplyMessages(username: string, texts?: Set<string>) {
+  const rows = messagesDb.prepare(`
+    SELECT l.message_id id, m.message text FROM inbox_reply_messages l
+    LEFT JOIN messages m ON m.id = l.message_id WHERE l.username = ?
+  `).all(username) as { id: number; text: string | null }[];
+  for (const row of rows) {
+    if (texts && row.text !== null && !texts.has(row.text)) continue;
+    storage.deleteMessage(row.id);
+    messagesDb.prepare("DELETE FROM inbox_reply_messages WHERE message_id = ?").run(row.id);
+  }
+}
+
 export type ReplySource = "panel" | "telegram";
 type MessageSource = ReplySource | "user";
 
@@ -59,7 +88,10 @@ export function replyToInbox(
   const row = messagesDb.prepare("SELECT username, category FROM inbox WHERE id = ?").get(id) as
     { username: string; category: string } | undefined;
   if (!row) return null;
-  storage.createMessage({ username: row.username, message: text, status: "ACTIVE" });
+  removeReplyMessages(row.username);
+  const message = storage.createMessage({ username: row.username, message: text, status: "ACTIVE" });
+  messagesDb.prepare("INSERT OR REPLACE INTO inbox_reply_messages (message_id, username) VALUES (?, ?)")
+    .run(message.id, row.username);
   const delivered = sendMessageToUser(row.username, text);
   const replyId = messagesDb.transaction(() => {
     const inserted = messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, ?)")
@@ -186,7 +218,7 @@ export function registerInboxRoutes(app: Express) {
     const m = parsed.data;
     // Il contatto dell'amico va in testa ai dettagli, cosi' compare nel pannello e nella notifica.
     const details = m.category === "friend"
-      ? [`Contatto amico: ${m.friendContact}`, m.details].filter(Boolean).join("\n")
+      ? [`👥 ${m.friendContact}`, m.details].filter(Boolean).join("\n")
       : m.details;
     const ip = clientIp(req);
 
@@ -302,6 +334,13 @@ export function registerInboxRoutes(app: Express) {
   });
 
   app.delete("/api/admin/inbox/:id", (req, res) => {
+    const id = Number(req.params.id);
+    // Il messaggio di risposta e' nascosto dall'elenco: si elimina insieme alla conversazione.
+    const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
+    if (row) {
+      const replies = messagesDb.prepare("SELECT text FROM inbox_replies WHERE inbox_id = ?").all(id) as { text: string }[];
+      removeReplyMessages(row.username, new Set(replies.map((r) => r.text)));
+    }
     messagesDb.prepare("DELETE FROM inbox_replies WHERE inbox_id = ?").run(Number(req.params.id));
     messagesDb.prepare("DELETE FROM inbox WHERE id = ?").run(Number(req.params.id));
     res.status(204).send();

@@ -103,8 +103,8 @@ export async function botHasTopics(token: string): Promise<boolean | null> {
   return me.ok ? me.result.has_topics_enabled === true : null;
 }
 
-const tokenSchema = z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "Token non valido: copialo per intero da @BotFather");
-const chatIdSchema = z.string().trim().regex(/^(-?\d+|@[A-Za-z0-9_]{5,})$/, "Chat ID non valido: è un numero, ad esempio 123456789");
+const tokenSchema = z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "Invalid token: copy the whole value from @BotFather");
+const chatIdSchema = z.string().trim().regex(/^(-?\d+|@[A-Za-z0-9_]{5,})$/, "Invalid chat ID: it is a number, for example 123456789");
 
 // Campo vuoto = si usa il valore gia' salvato (il token non viene mai rimandato al browser).
 const formSchema = z.object({
@@ -147,7 +147,7 @@ export function registerTelegramRoutes(app: Express) {
     const botToken = parsed.data.botToken || saved.token || "";
     const chatId = parsed.data.chatId || saved.chatId || "";
     if (!(botToken || process.env.TELEGRAM_BOT_TOKEN) || !(chatId || process.env.TELEGRAM_CHAT_ID)) {
-      return res.status(400).json({ message: "Inserisci sia il token sia il chat ID" });
+      return res.status(400).json({ message: "Enter both the token and the chat ID" });
     }
     try {
       fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
@@ -156,7 +156,7 @@ export function registerTelegramRoutes(app: Express) {
       fs.chmodSync(CONFIG_FILE, 0o600);
     } catch (err) {
       console.error("[Telegram] salvataggio fallito:", (err as Error).message);
-      return res.status(500).json({ message: "Impossibile scrivere data/telegram.json" });
+      return res.status(500).json({ message: "Could not write data/telegram.json" });
     }
     res.json(status());
   });
@@ -166,7 +166,7 @@ export function registerTelegramRoutes(app: Express) {
       fs.rmSync(CONFIG_FILE, { force: true });
     } catch (err) {
       console.error("[Telegram] rimozione fallita:", (err as Error).message);
-      return res.status(500).json({ message: "Impossibile rimuovere data/telegram.json" });
+      return res.status(500).json({ message: "Could not remove data/telegram.json" });
     }
     res.json(status());
   });
@@ -178,9 +178,9 @@ export function registerTelegramRoutes(app: Express) {
     const current = readParts();
     const token = parsed.data.botToken || current.token;
     const chatId = parsed.data.chatId || current.chatId;
-    if (!token || !chatId) return res.status(400).json({ message: "Inserisci sia il token sia il chat ID" });
-    const result = await sendTelegram({ token, chatId }, "✅ Prova dal pannello XCIPTV: le notifiche funzionano.");
-    if (!result.ok) return res.status(502).json({ message: `Telegram ha rifiutato l'invio: ${result.error}` });
+    if (!token || !chatId) return res.status(400).json({ message: "Enter both the token and the chat ID" });
+    const result = await sendTelegram({ token, chatId }, "✅ Test from the XCIPTV panel: notifications work.");
+    if (!result.ok) return res.status(502).json({ message: `Telegram rejected the message: ${result.error}` });
     res.json({ success: true });
   });
 }

@@ -71,7 +71,7 @@ const HISTORY_ENTRIES = 30;
 const CHUNK = 3500;
 
 const when = (utc: string) =>
-  new Date(`${utc.replace(" ", "T")}Z`).toLocaleString("it-IT", {
+  new Date(`${utc.replace(" ", "T")}Z`).toLocaleString("en-GB", {
     timeZone: "Europe/Rome", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
   });
 
@@ -100,7 +100,7 @@ function previousMessages(event: ConversationEvent): string[] {
   for (const line of lines) {
     const last = chunks[chunks.length - 1];
     if (last !== undefined && last.length + line.length + 2 <= CHUNK) chunks[chunks.length - 1] = `${last}\n\n${line}`;
-    else chunks.push(chunks.length ? line.slice(0, CHUNK) : `📜 Messaggi precedenti\n\n${line}`.slice(0, CHUNK));
+    else chunks.push(chunks.length ? line.slice(0, CHUNK) : `📜 Previous messages\n\n${line}`.slice(0, CHUNK));
   }
   return chunks;
 }
@@ -166,12 +166,12 @@ async function deliver(event: ConversationEvent) {
   if (event.kind === "support") return;
   const head = event.kind === "request"
     ? `📩 ${event.username}${event.model ? `  (${event.model})` : ""}`
-    : `💬 ${event.username} ha risposto`;
+    : `💬 ${event.username} replied`;
   const result = await sendTelegram(config, [
     head,
     categoryLabel(event.category),
     event.text,
-    "\n↩️ Usa «Rispondi» su questo messaggio per scrivere all'utente.",
+    "\n↩️ Use \"Reply\" on this message to write to the user.",
   ].filter(Boolean).join("\n"));
   if (result.ok) linkTelegramMessage(result.sent, event.inboxId);
   else console.log(`[Telegram] invio fallito: ${result.error}`);

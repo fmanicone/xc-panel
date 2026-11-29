@@ -384,19 +384,19 @@ export default function SportsGuide() {
                   type="text"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="La tua chiave gratuita api-sports.io"
+                  placeholder="Your free api-sports.io key"
                 />
-                <p className="text-xs text-muted-foreground">Free: 100 richieste/giorno. La Home usa cache 30 min, quindi il limite non è un problema. Loghi squadre e risultati live inclusi.</p>
+                <p className="text-xs text-muted-foreground">Free: 100 requests/day. The Home screen uses a 30-minute cache, so the limit is not a problem. Team logos and live results included.</p>
               </div>
               <div className="space-y-2">
-                <Label>League IDs (opzionale, separati da virgola)</Label>
+                <Label>League IDs (optional, comma separated)</Label>
                 <Input
                   type="text"
                   value={afLeaguesText}
                   onChange={(e) => setAfLeaguesText(e.target.value)}
                   placeholder="135, 136, 138, 39, 140, 78, 61, 2, 3"
                 />
-                <p className="text-xs text-muted-foreground">Serie A=135, Serie B=136, Serie C=138, Coppa Italia=137 · Premier=39, La Liga=140, Bundesliga=78, Ligue 1=61 · Champions=2, Europa=3, Conference=848, Eredivisie=88, Primeira=94. Vuoto = tutti questi. (Solo calcio: la Formula 1 usa un altro servizio.)</p>
+                <p className="text-xs text-muted-foreground">Serie A=135, Serie B=136, Serie C=138, Coppa Italia=137 · Premier=39, La Liga=140, Bundesliga=78, Ligue 1=61 · Champions=2, Europa=3, Conference=848, Eredivisie=88, Primeira=94. Empty = all of these. (Football only: Formula 1 uses another service.)</p>
               </div>
             </div>
           ) : widgetSource === "thesportsdb" ? (

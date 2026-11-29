@@ -29,10 +29,10 @@ export type InboxData = { items: InboxItem[]; unread: number; telegram: boolean 
 
 export const INBOX_KEY = ["/api/admin/inbox"];
 
-const SOURCES = { panel: "Assistenza (da pannello)", telegram: "Assistenza (da Telegram)" };
+const SOURCES = { panel: "Support (from panel)", telegram: "Support (from Telegram)" };
 
 const formatDate = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" }) : "";
+  iso ? new Date(iso).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" }) : "";
 
 export default function InboxPage() {
   const { toast } = useToast();
@@ -48,19 +48,19 @@ export default function InboxPage() {
   });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: INBOX_KEY });
-  const fail = (description: string) => () => toast({ title: "Errore", description, variant: "destructive" });
+  const fail = (description: string) => () => toast({ title: "Error", description, variant: "destructive" });
 
   const setStatus = useMutation({
     mutationFn: (v: { id: number; status: "new" | "read" }) =>
       apiRequest("PUT", `/api/admin/inbox/${v.id}`, { status: v.status }),
     onSuccess: refresh,
-    onError: fail("Aggiornamento non riuscito"),
+    onError: fail("Update failed"),
   });
 
   const remove = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/inbox/${id}`),
     onSuccess: refresh,
-    onError: fail("Eliminazione non riuscita"),
+    onError: fail("Delete failed"),
   });
 
   const reply = useMutation({
@@ -70,14 +70,14 @@ export default function InboxPage() {
     },
     onSuccess: ({ delivered }) => {
       toast({
-        title: "Risposta salvata",
-        description: delivered ? "Inviata subito al dispositivo" : "L'utente la vedrà appena apre l'app",
+        title: "Reply saved",
+        description: delivered ? "Delivered to the device" : "The user will see it when the app is opened",
       });
       setReplyTo(null);
       setReplyText("");
       refresh();
     },
-    onError: fail("Invio della risposta non riuscito"),
+    onError: fail("Could not send the reply"),
   });
 
   if (isLoading) {
@@ -96,14 +96,14 @@ export default function InboxPage() {
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Messaggi ricevuti</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Inbox</h1>
         <p className="text-muted-foreground">
-          Messaggi inviati dagli utenti dall'app. Lo username è quello dichiarato dall'app e non è verificato.
+          Messages sent by users from the app. The username is the one reported by the app and is not verified.
         </p>
         {data && !data.telegram && (
           <p className="text-sm text-muted-foreground mt-1">
-            Notifiche Telegram non configurate.{" "}
-            <Link href="/telegram" className="underline">Configurale qui</Link>.
+            Telegram notifications are not configured.{" "}
+            <Link href="/telegram" className="underline">Set them up</Link>.
           </p>
         )}
       </div>
@@ -113,7 +113,7 @@ export default function InboxPage() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
             className="pl-9"
-            placeholder="Cerca username..."
+            placeholder="Search by username..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             data-testid="input-inbox-search"
@@ -124,15 +124,15 @@ export default function InboxPage() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">Tutti</SelectItem>
-            <SelectItem value="new">Non letti</SelectItem>
-            <SelectItem value="read">Letti</SelectItem>
+            <SelectItem value="all">All</SelectItem>
+            <SelectItem value="new">Unread</SelectItem>
+            <SelectItem value="read">Read</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
-      {isError && <p className="text-destructive">Impossibile caricare i messaggi.</p>}
-      {!isError && items.length === 0 && <p className="text-muted-foreground">Nessun messaggio.</p>}
+      {isError && <p className="text-destructive">Could not load the messages.</p>}
+      {!isError && items.length === 0 && <p className="text-muted-foreground">No messages.</p>}
 
       <div className="space-y-3">
         {items.map((m) => (
@@ -142,7 +142,7 @@ export default function InboxPage() {
                 <div className="flex items-center gap-2">
                   <User className="w-4 h-4 text-primary" />
                   <span className="font-medium">{m.username}</span>
-                  {m.status === "new" && <Badge>Nuovo</Badge>}
+                  {m.status === "new" && <Badge>New</Badge>}
                 </div>
                 <span className="text-xs text-muted-foreground">
                   {[formatDate(m.createdAt), m.deviceModel, m.appVersion].filter(Boolean).join(" · ")}
@@ -159,7 +159,7 @@ export default function InboxPage() {
                       <p className="text-xs text-muted-foreground">
                         {[
                           formatDate(r.createdAt),
-                          r.source === "user" ? m.username : r.source ? SOURCES[r.source] : "Assistenza",
+                          r.source === "user" ? m.username : r.source ? SOURCES[r.source] : "Support",
                         ].filter(Boolean).join(" · ")}
                       </p>
                       <p className="whitespace-pre-wrap break-words">{r.text}</p>
@@ -170,7 +170,7 @@ export default function InboxPage() {
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={() => { setReplyTo(m); setReplyText(""); }}>
                   <Reply className="w-4 h-4 mr-2" />
-                  Rispondi
+                  Reply
                 </Button>
                 <Button
                   size="sm"
@@ -178,15 +178,15 @@ export default function InboxPage() {
                   onClick={() => setStatus.mutate({ id: m.id, status: m.status === "new" ? "read" : "new" })}
                 >
                   <Check className="w-4 h-4 mr-2" />
-                  {m.status === "new" ? "Segna come letto" : "Segna come non letto"}
+                  {m.status === "new" ? "Mark as read" : "Mark as unread"}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => { if (window.confirm(`Eliminare il messaggio di ${m.username}?`)) remove.mutate(m.id); }}
+                  onClick={() => { if (window.confirm(`Delete the message from ${m.username}?`)) remove.mutate(m.id); }}
                 >
                   <Trash2 className="w-4 h-4 mr-2" />
-                  Elimina
+                  Delete
                 </Button>
               </div>
             </CardContent>
@@ -197,18 +197,18 @@ export default function InboxPage() {
       <Dialog open={replyTo !== null} onOpenChange={(open) => !open && setReplyTo(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rispondi a {replyTo?.username}</DialogTitle>
+            <DialogTitle>Reply to {replyTo?.username}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 pt-4">
             <p className="text-sm text-muted-foreground">
-              La risposta diventa il messaggio mostrato all'utente, al posto di quello che vede ora.
+              The reply becomes the message shown to the user, replacing the current one.
             </p>
             <Textarea
               rows={4}
               maxLength={1000}
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
-              placeholder="Scrivi la risposta..."
+              placeholder="Write your reply..."
               data-testid="input-inbox-reply"
             />
             <Button
@@ -217,7 +217,7 @@ export default function InboxPage() {
               onClick={() => replyTo && reply.mutate({ id: replyTo.id, message: replyText.trim() })}
             >
               {reply.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-              Invia risposta
+              Send reply
             </Button>
           </div>
         </DialogContent>

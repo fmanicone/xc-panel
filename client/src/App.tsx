@@ -75,7 +75,7 @@ const pageTitles: Record<string, string> = {
   "/player": "Player & Language",
   "/announcement": "Announcements",
   "/messages": "User Messages",
-  "/inbox": "Messaggi ricevuti",
+  "/inbox": "Inbox",
   "/telegram": "Telegram",
   "/global-message": "Broadcast Message",
   "/sports": "Sports Guide",
