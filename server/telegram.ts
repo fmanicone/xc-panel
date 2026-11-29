@@ -97,6 +97,32 @@ export async function notifyTelegram(text: string, options: SendOptions = {}): P
   return result.sent;
 }
 
+/** ID positivo = chat privata; negativo o @nome = gruppo. */
+export const isPrivateChat = (chatId: string) => /^\d+$/.test(chatId);
+
+export type TopicsStatus = { enabled: boolean | null; privateChat: boolean; problem?: "topics-off" | "not-admin" };
+
+/**
+ * Se si puo' creare una chat per cliente: in privato servono gli argomenti attivati per il bot; in un gruppo gli
+ * Argomenti attivi e il bot amministratore con il permesso di gestirli. enabled null = Telegram non risponde.
+ */
+export async function topicsStatus(token: string, chatId: string): Promise<TopicsStatus> {
+  if (isPrivateChat(chatId)) {
+    const enabled = await botHasTopics(token);
+    return { enabled, privateChat: true, ...(enabled === false ? { problem: "topics-off" as const } : {}) };
+  }
+  const chat = await callTelegram<{ is_forum?: boolean }>(token, "getChat", { chat_id: chatId });
+  if (!chat.ok) return { enabled: null, privateChat: false };
+  if (!chat.result.is_forum) return { enabled: false, privateChat: false, problem: "topics-off" };
+  const member = await callTelegram<{ status?: string; can_manage_topics?: boolean }>(
+    token, "getChatMember", { chat_id: chatId, user_id: Number(botIdOf(token)) },
+  );
+  if (!member.ok) return { enabled: null, privateChat: false };
+  const { status, can_manage_topics } = member.result;
+  if (status === "creator" || (status === "administrator" && can_manage_topics)) return { enabled: true, privateChat: false };
+  return { enabled: false, privateChat: false, problem: "not-admin" };
+}
+
 /** Vero se in @BotFather sono attivi gli argomenti nella chat privata del bot. */
 export async function botHasTopics(token: string): Promise<boolean | null> {
   const me = await callTelegram<{ has_topics_enabled?: boolean }>(token, "getMe");
@@ -133,11 +159,11 @@ export function registerTelegramRoutes(app: Express) {
     res.json(status());
   });
 
-  // Chat separate per cliente: possibili solo in chat privata con gli argomenti attivi.
+  // Chat separate per cliente.
   app.get("/api/admin/telegram/topics", async (_req, res) => {
     const config = readConfig();
     if (!config) return res.json({ enabled: null, privateChat: null });
-    res.json({ enabled: await botHasTopics(config.token), privateChat: /^\d+$/.test(config.chatId) });
+    res.json(await topicsStatus(config.token, config.chatId));
   });
 
   app.put("/api/admin/telegram", (req, res) => {

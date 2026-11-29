@@ -41,7 +41,7 @@ export default function TelegramPage() {
     if (data) setChatId(data.chatId);
   }, [data?.chatId]);
 
-  const topics = useQuery<{ enabled: boolean | null; privateChat: boolean | null }>({
+  const topics = useQuery<{ enabled: boolean | null; privateChat: boolean | null; problem?: "topics-off" | "not-admin" }>({
     queryKey: ["/api/admin/telegram/topics"],
     staleTime: 0,
     enabled: data?.configured === true,
@@ -96,8 +96,8 @@ export default function TelegramPage() {
         <h1 className="text-2xl font-bold tracking-tight">Telegram</h1>
         <p className="text-muted-foreground">Get the messages users send from the app on your phone.</p>
         <p className="text-sm text-muted-foreground mt-1">
-          To answer, use Telegram's "Reply" on a notification: the text is delivered to the user. In a group, any member
-          can do it.
+          To answer, write in the customer's chat or use Telegram's "Reply" on a notification: the text is delivered to the
+          user. In a group, every member can read and answer; start a message with // to keep it internal.
         </p>
       </div>
 
@@ -171,21 +171,25 @@ export default function TelegramPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-3">
               One chat per customer
-              <Badge variant={topics.data.enabled && topics.data.privateChat ? "default" : "outline"}>
-                {topics.data.enabled === null ? "Unknown" : topics.data.enabled && topics.data.privateChat ? "Enabled" : "Disabled"}
+              <Badge variant={topics.data.enabled ? "default" : "outline"}>
+                {topics.data.enabled === null ? "Unknown" : topics.data.enabled ? "Enabled" : "Disabled"}
               </Badge>
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm space-y-2">
-            {topics.data.privateChat === false ? (
-              <p>It only works with the chat ID of your private chat with the bot (a number without a minus sign).</p>
-            ) : topics.data.enabled ? (
-              <p>Each customer has a separate chat with the bot: write there to answer.</p>
-            ) : (
+            {topics.data.enabled ? (
+              <p>Each customer has a separate chat: write there to answer.</p>
+            ) : topics.data.enabled === null ? (
+              <p>Telegram could not be checked. Make sure the bot is a member of the chat and the chat ID is right.</p>
+            ) : topics.data.problem === "not-admin" ? (
+              <p>Make the bot an administrator of the group, with permission to manage topics.</p>
+            ) : topics.data.privateChat ? (
               <p>
-                In @BotFather open the bot settings and enable topics in private chats ("Threaded Mode"). Until then you get
-                simple notifications, which you answer with "Reply".
+                In @BotFather open the bot settings and enable topics in private chats ("Threaded Mode"). Until then you
+                get simple notifications, which you answer with "Reply".
               </p>
+            ) : (
+              <p>Enable "Topics" in the group settings, then paste the new chat ID here (send /id in the group).</p>
             )}
             <Button variant="outline" size="sm" onClick={() => topics.refetch()} disabled={topics.isFetching}>
               Check again
@@ -199,6 +203,13 @@ export default function TelegramPage() {
           <CardTitle>How to get these values</CardTitle>
         </CardHeader>
         <CardContent>
+          <p className="text-sm font-medium mb-2">For a support team (group)</p>
+          <ol className="list-decimal pl-5 space-y-2 text-sm mb-4">
+            <li>Create a private Telegram group, add your colleagues and enable "Topics" in the group settings.</li>
+            <li>Add your bot to the group as administrator, with permission to manage topics.</li>
+            <li>Send /id in the group, paste the number above, press "Send test" and then "Save".</li>
+          </ol>
+          <p className="text-sm font-medium mb-2">Only for yourself (private chat)</p>
           <ol className="list-decimal pl-5 space-y-2 text-sm">
             <li>In Telegram open @BotFather, send /newbot and copy the token.</li>
             <li>Open the chat with your bot, press Start and send a message.</li>

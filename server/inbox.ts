@@ -73,6 +73,10 @@ function removeReplyMessages(username: string, texts?: Set<string>) {
   }
 }
 
+// Chi ha risposto da Telegram (con piu' persone che fanno assistenza).
+const replyColumns = messagesDb.prepare("PRAGMA table_info(inbox_replies)").all() as { name: string }[];
+if (!replyColumns.some((c) => c.name === "author")) messagesDb.exec("ALTER TABLE inbox_replies ADD COLUMN author TEXT");
+
 export type ReplySource = "panel" | "telegram";
 type MessageSource = ReplySource | "user";
 
@@ -84,6 +88,7 @@ export function replyToInbox(
   id: number, text: string, source: ReplySource,
   /** Falso se il testo e' gia' stato scritto nella chat Telegram di quel cliente. */
   mirror = true,
+  author: string | null = null,
 ): { username: string; category: string; delivered: boolean } | null {
   const row = messagesDb.prepare("SELECT username, category FROM inbox WHERE id = ?").get(id) as
     { username: string; category: string } | undefined;
@@ -94,8 +99,8 @@ export function replyToInbox(
     .run(message.id, row.username);
   const delivered = sendMessageToUser(row.username, text);
   const replyId = messagesDb.transaction(() => {
-    const inserted = messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, ?)")
-      .run(id, text, source);
+    const inserted = messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source, author) VALUES (?, ?, ?, ?)")
+      .run(id, text, source, author);
     messagesDb.prepare(
       "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
     ).run(text, id);
@@ -195,7 +200,9 @@ function clientIp(req: Request): string {
 // SQLite salva CURRENT_TIMESTAMP in UTC senza fuso.
 const toIso = (s: string | null) => (s ? `${s.replace(" ", "T")}Z` : null);
 
-type ReplyRow = { inbox_id: number; text: string; source: MessageSource | null; created_at: string | null };
+type ReplyRow = {
+  inbox_id: number; text: string; source: MessageSource | null; author?: string | null; created_at: string | null;
+};
 
 const toApi = (r: any, replies: ReplyRow[]) => ({
   id: r.id as number,
@@ -206,7 +213,9 @@ const toApi = (r: any, replies: ReplyRow[]) => ({
   deviceModel: r.device_model as string,
   appVersion: r.app_version as string,
   status: r.status as "new" | "read",
-  replies: replies.map((x) => ({ text: x.text, source: x.source, createdAt: toIso(x.created_at) })),
+  replies: replies.map((x) => ({
+    text: x.text, source: x.source, author: x.author ?? null, createdAt: toIso(x.created_at),
+  })),
   createdAt: toIso(r.created_at),
 });
 

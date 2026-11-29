@@ -1,5 +1,5 @@
 import { messagesDb } from "./sqlite";
-import { botIdOf, notifyTelegram, readConfig } from "./telegram";
+import { botIdOf, isPrivateChat, notifyTelegram, readConfig, sendTelegram } from "./telegram";
 import { replyToInbox } from "./inbox";
 import { categoryLabel } from "./inbox-categories";
 import { findTelegramLink, latestRequestOf, linkTelegramMessage, topicUser } from "./telegram-topics";
@@ -19,9 +19,11 @@ type Message = {
   message_id: number;
   text?: string;
   chat: { id: number; username?: string };
-  from?: { is_bot?: boolean };
+  from?: { is_bot?: boolean; first_name?: string; last_name?: string; username?: string };
+  /** Presente quando scrive un amministratore anonimo del gruppo. */
+  sender_chat?: { id: number };
   message_thread_id?: number;
-  reply_to_message?: { message_id: number; forum_topic_created?: unknown };
+  reply_to_message?: { message_id: number; forum_topic_created?: unknown; from?: { is_bot?: boolean } };
   photo?: unknown; video?: unknown; voice?: unknown; audio?: unknown; document?: unknown; sticker?: unknown;
   animation?: unknown; video_note?: unknown; contact?: unknown; location?: unknown;
 };
@@ -34,12 +36,32 @@ const readOffset = (botId: string) =>
 const saveOffset = (botId: string, next: number) =>
   messagesDb.prepare("INSERT OR REPLACE INTO telegram_offsets (bot_id, next_update) VALUES (?, ?)").run(botId, next);
 
-async function handle(botId: string, configuredChat: string, message: Message) {
+/** Nome di chi scrive, mostrato nel pannello. */
+function authorOf(message: Message): string {
+  const { from, sender_chat } = message;
+  if (sender_chat) return "Admin";
+  return [from?.first_name, from?.last_name].filter(Boolean).join(" ") || from?.username || "Admin";
+}
+
+async function handle(token: string, configuredChat: string, message: Message) {
+  const botId = botIdOf(token);
   const { chat, text } = message;
+  // "/id" risponde in qualunque chat con il suo numero, da incollare nella pagina Telegram del pannello.
+  if (text && /^\/id(@\w+)?$/i.test(text.trim())) {
+    const result = await sendTelegram(
+      { token, chatId: String(chat.id) }, `Chat ID: ${chat.id}`,
+      { replyTo: message.message_id, threadId: message.message_thread_id },
+    );
+    if (!result.ok) console.log(`[Telegram] chat ID non inviato: ${result.error}`);
+    return;
+  }
   // Chiunque puo' scrivere a un bot: tutto cio' che non viene dalla chat configurata si ignora senza rispondere.
   const allowed = String(chat.id) === configuredChat ||
     (chat.username !== undefined && `@${chat.username}`.toLowerCase() === configuredChat.toLowerCase());
-  if (!allowed || message.from?.is_bot) return;
+  // Gli amministratori anonimi risultano come bot, con il gruppo stesso come mittente.
+  const anonymousAdmin = message.sender_chat?.id === chat.id;
+  if (!allowed || (message.from?.is_bot && !anonymousAdmin)) return;
+  const group = !isPrivateChat(String(chat.id));
 
   const threadId = message.message_thread_id;
   const answer = (reply: string) => notifyTelegram(reply, { replyTo: message.message_id, threadId });
@@ -48,9 +70,10 @@ async function handle(botId: string, configuredChat: string, message: Message) {
     message.photo, message.video, message.voice, message.audio, message.document, message.sticker,
     message.animation, message.video_note, message.contact, message.location,
   ].some((x) => x !== undefined);
+  // "//" all'inizio = nota interna tra chi fa assistenza: non arriva al cliente.
   if ((!text && !attachment) || text?.startsWith("/")) return;
 
-  const customer = threadId ? topicUser(botId, String(chat.id), threadId) : null;
+  const customer = threadId ? topicUser(botId, configuredChat, threadId) : null;
   // Dentro un argomento Telegram puo' indicare come "risposta" il messaggio che lo ha creato: non e' una scelta.
   const target = message.reply_to_message;
   const chosen = target && !target.forum_topic_created && target.message_id !== threadId ? target.message_id : null;
@@ -66,6 +89,8 @@ async function handle(botId: string, configuredChat: string, message: Message) {
       return;
     }
   } else {
+    // In un gruppo ci si scrive anche tra colleghi: si interviene solo sulle risposte ai messaggi del bot.
+    if (group && !(chosen && message.reply_to_message?.from?.is_bot)) return;
     if (!chosen) {
       await answer("To write to a user open their chat, or use \"Reply\" on their message.");
       return;
@@ -89,7 +114,7 @@ async function handle(botId: string, configuredChat: string, message: Message) {
   let result: ReturnType<typeof replyToInbox>;
   try {
     // Scritto fuori dalla chat del cliente: va riportato anche li'.
-    result = replyToInbox(inboxId, reply, "telegram", !customer);
+    result = replyToInbox(inboxId, reply, "telegram", !customer, authorOf(message));
   } catch (err) {
     console.error("[Telegram] risposta non salvata:", err);
     await answer("⚠️ Not sent: panel error. Try again.");
@@ -154,7 +179,7 @@ async function poll() {
         saveOffset(botId, update.update_id + 1);
         if (!update.message) continue;
         try {
-          await handle(botId, config.chatId, update.message);
+          await handle(config.token, config.chatId, update.message);
         } catch (err) {
           console.error("[Telegram] messaggio non elaborato:", err);
         }

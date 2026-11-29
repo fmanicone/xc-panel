@@ -1,8 +1,8 @@
 import { messagesDb } from "./sqlite";
 import { categoryLabel } from "./inbox-categories";
-import { botHasTopics, botIdOf, callTelegram, readConfig, sendTelegram, type SentMessage } from "./telegram";
+import { botIdOf, callTelegram, readConfig, sendTelegram, topicsStatus, type SentMessage } from "./telegram";
 
-// Con gli argomenti attivi nella chat privata del bot, ogni cliente ha la sua chat con tutta la conversazione.
+// Con gli argomenti attivi (nella chat privata del bot o in un gruppo), ogni cliente ha la sua chat con la conversazione.
 // Altrimenti arrivano le notifiche semplici, alle quali si risponde con "Rispondi".
 
 messagesDb.exec(`
@@ -160,8 +160,7 @@ async function sendToTopic(config: Config, event: ConversationEvent): Promise<bo
 async function deliver(event: ConversationEvent) {
   const config = readConfig();
   if (!config) return;
-  // Gli argomenti si usano solo nella chat privata (ID positivo).
-  if (/^\d+$/.test(config.chatId) && (await botHasTopics(config.token)) && (await sendToTopic(config, event))) return;
+  if ((await topicsStatus(config.token, config.chatId)).enabled && (await sendToTopic(config, event))) return;
   // Senza chat separate si avvisa solo di cio' che scrive l'utente.
   if (event.kind === "support") return;
   const head = event.kind === "request"

@@ -21,7 +21,7 @@ export type InboxItem = {
   deviceModel: string;
   appVersion: string;
   status: "new" | "read";
-  replies: { text: string; source: "panel" | "telegram" | "user" | null; createdAt: string | null }[];
+  replies: { text: string; source: "panel" | "telegram" | "user" | null; author: string | null; createdAt: string | null }[];
   createdAt: string | null;
 };
 
@@ -160,6 +160,7 @@ export default function InboxPage() {
                         {[
                           formatDate(r.createdAt),
                           r.source === "user" ? m.username : r.source ? SOURCES[r.source] : "Support",
+                          r.author,
                         ].filter(Boolean).join(" · ")}
                       </p>
                       <p className="whitespace-pre-wrap break-words">{r.text}</p>
