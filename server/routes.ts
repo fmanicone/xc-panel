@@ -17,6 +17,7 @@ import { registerPublicPages } from "./public-pages";
 import { registerDemoPlaylistRoutes } from "./demo-playlist";
 import { registerInboxRoutes } from "./inbox";
 import { registerTelegramRoutes } from "./telegram";
+import { startTelegramReplies } from "./telegram-replies";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -210,6 +211,7 @@ export async function registerRoutes(
   registerPublicPages(app);
   registerInboxRoutes(app);
   registerTelegramRoutes(app);
+  startTelegramReplies();
   registerDemoPlaylistRoutes(app, requireAuth);
   registerWireguardRoutes(app, requireAuth);
 

@@ -10,6 +10,8 @@ import { z } from "zod";
 const CONFIG_FILE = path.join(process.cwd(), "data", "telegram.json");
 
 type Config = { token: string; chatId: string };
+/** Dove e' finito un messaggio inviato: serve a riconoscere le risposte. */
+export type SentMessage = { botId: string; chatId: string; messageId: number };
 
 function readFile(): Partial<Config> {
   if (!fs.existsSync(CONFIG_FILE)) return {};
@@ -30,7 +32,7 @@ function readParts() {
   };
 }
 
-function readConfig(): Config | null {
+export function readConfig(): Config | null {
   const { token, chatId } = readParts();
   return token && chatId ? { token, chatId } : null;
 }
@@ -39,18 +41,33 @@ export function isTelegramConfigured(): boolean {
   return readConfig() !== null;
 }
 
+/** La parte del token prima dei due punti identifica il bot e non e' segreta. */
+export const botIdOf = (token: string) => token.split(":")[0];
+
 /** Non lancia mai. In caso di errore restituisce il motivo, che non contiene il token. */
-async function send(config: Config, text: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function send(
+  config: Config, text: string, replyTo?: number,
+): Promise<{ ok: true; sent: SentMessage | null } | { ok: false; error: string }> {
   try {
     const res = await fetch(`https://api.telegram.org/bot${config.token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // Testo semplice (niente parse_mode): il contenuto arriva dagli utenti.
-      body: JSON.stringify({ chat_id: config.chatId, text, disable_web_page_preview: true }),
+      body: JSON.stringify({
+        chat_id: config.chatId, text, disable_web_page_preview: true,
+        ...(replyTo ? { reply_to_message_id: replyTo, allow_sending_without_reply: true } : {}),
+      }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (res.ok) return { ok: true };
-    const body = (await res.json().catch(() => null)) as { description?: string } | null;
+    const body = (await res.json().catch(() => null)) as
+      | { description?: string; result?: { message_id?: number; chat?: { id?: number } } }
+      | null;
+    if (res.ok) {
+      const messageId = body?.result?.message_id;
+      const chatId = body?.result?.chat?.id;
+      const sent = messageId && chatId ? { botId: botIdOf(config.token), chatId: String(chatId), messageId } : null;
+      return { ok: true, sent };
+    }
     return { ok: false, error: `Telegram ha rifiutato l'invio: ${body?.description ?? `HTTP ${res.status}`}` };
   } catch (err) {
     // Non si usa il messaggio dell'errore: puo' contenere l'URL, quindi il token.
@@ -59,12 +76,15 @@ async function send(config: Config, text: string): Promise<{ ok: true } | { ok: 
 }
 
 /** Un problema con Telegram non deve far fallire il messaggio dell'utente. */
-export async function notifyTelegram(text: string): Promise<boolean> {
+export async function notifyTelegram(text: string, replyTo?: number): Promise<SentMessage | null> {
   const config = readConfig();
-  if (!config) return false;
-  const result = await send(config, text);
-  if (!result.ok) console.log(`[Telegram] ${result.error}`);
-  return result.ok;
+  if (!config) return null;
+  const result = await send(config, text, replyTo);
+  if (!result.ok) {
+    console.log(`[Telegram] ${result.error}`);
+    return null;
+  }
+  return result.sent;
 }
 
 const tokenSchema = z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "Token non valido: copialo per intero da @BotFather");

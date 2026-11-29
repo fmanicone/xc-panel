@@ -88,6 +88,10 @@ export default function TelegramPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Telegram</h1>
         <p className="text-muted-foreground">Ricevi sul telefono i messaggi che gli utenti inviano dall'app.</p>
+        <p className="text-sm text-muted-foreground mt-1">
+          Per rispondere usa "Rispondi" di Telegram sulla notifica: il testo arriva all'utente. In un gruppo può farlo
+          qualsiasi membro.
+        </p>
       </div>
 
       <Card>

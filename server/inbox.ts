@@ -3,7 +3,7 @@ import { z } from "zod";
 import { messagesDb } from "./sqlite";
 import { storage } from "./storage";
 import { sendMessageToUser } from "./mqtt";
-import { isTelegramConfigured, notifyTelegram } from "./telegram";
+import { isTelegramConfigured, notifyTelegram, type SentMessage } from "./telegram";
 
 // Messaggi che gli utenti inviano dall'app all'amministratore ("Contattaci").
 
@@ -23,6 +23,46 @@ messagesDb.exec(`
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 `);
+
+// Notifiche Telegram collegate al messaggio ricevuto: rispondendo a una di queste si scrive all'utente.
+messagesDb.exec(`
+  CREATE TABLE IF NOT EXISTS telegram_links (
+    bot_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    inbox_id INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, chat_id, message_id)
+  );
+`);
+
+export function linkTelegramMessage(sent: SentMessage | null, inboxId: number) {
+  if (!sent) return;
+  messagesDb.prepare(
+    "INSERT OR REPLACE INTO telegram_links (bot_id, chat_id, message_id, inbox_id) VALUES (?, ?, ?, ?)",
+  ).run(sent.botId, sent.chatId, sent.messageId, inboxId);
+}
+
+export function findTelegramLink(botId: string, chatId: string, messageId: number): number | null {
+  const row = messagesDb.prepare(
+    "SELECT inbox_id FROM telegram_links WHERE bot_id = ? AND chat_id = ? AND message_id = ?",
+  ).get(botId, chatId, messageId) as { inbox_id: number } | undefined;
+  return row?.inbox_id ?? null;
+}
+
+/**
+ * Risposta all'utente (dal pannello o da Telegram): diventa un nuovo messaggio utente (il piu' recente e' quello che
+ * l'app mostra) ed e' spinta subito via MQTT. null se il messaggio ricevuto non esiste piu'.
+ */
+export function replyToInbox(id: number, text: string): { username: string; delivered: boolean } | null {
+  const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
+  if (!row) return null;
+  storage.createMessage({ username: row.username, message: text, status: "ACTIVE" });
+  const delivered = sendMessageToUser(row.username, text);
+  messagesDb.prepare(
+    "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
+  ).run(text, id);
+  return { username: row.username, delivered };
+}
 
 const CATEGORIES = {
   renew: "Voglio rinnovare",
@@ -113,11 +153,13 @@ export function registerInboxRoutes(app: Express) {
       return res.status(429).json({ status: "error", error: "rate_limited" });
     }
 
+    let inboxId: number;
     try {
-      messagesDb.prepare(
+      const inserted = messagesDb.prepare(
         `INSERT INTO inbox (username, category, details, device_id, device_model, app_version, ip)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(m.username, m.category, details, m.deviceId, m.model, m.version, ip);
+      inboxId = Number(inserted.lastInsertRowid);
     } catch (err) {
       console.error("[Inbox] salvataggio fallito:", err);
       return res.status(500).json({ status: "error", error: "server_error" });
@@ -128,8 +170,11 @@ export function registerInboxRoutes(app: Express) {
         `📩 ${m.username}${m.model ? `  (${m.model})` : ""}`,
         CATEGORIES[m.category],
         details,
+        "\n↩️ Usa «Rispondi» su questo messaggio per scrivere all'utente.",
       ].filter(Boolean).join("\n"),
-    );
+    )
+      .then((sent) => linkTelegramMessage(sent, inboxId))
+      .catch((err) => console.error("[Inbox] collegamento Telegram fallito:", err));
 
     res.status(201).json({ status: "ok" });
   });
@@ -153,21 +198,13 @@ export function registerInboxRoutes(app: Express) {
     res.status(204).send();
   });
 
-  // La risposta diventa un nuovo messaggio utente (il piu' recente e' quello che l'app mostra) ed e' spinta subito via MQTT.
   app.post("/api/admin/inbox/:id/reply", (req, res) => {
     const parsed = replySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Message is required (max 1000 characters)" });
-    const id = Number(req.params.id);
-    const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
-    if (!row) return res.status(404).json({ message: "Message not found" });
-
     try {
-      storage.createMessage({ username: row.username, message: parsed.data.message, status: "ACTIVE" });
-      const delivered = sendMessageToUser(row.username, parsed.data.message);
-      messagesDb.prepare(
-        "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
-      ).run(parsed.data.message, id);
-      res.json({ success: true, delivered });
+      const result = replyToInbox(Number(req.params.id), parsed.data.message);
+      if (!result) return res.status(404).json({ message: "Message not found" });
+      res.json({ success: true, delivered: result.delivered });
     } catch (err) {
       console.error("[Inbox] risposta fallita:", err);
       res.status(500).json({ message: "Internal server error" });
