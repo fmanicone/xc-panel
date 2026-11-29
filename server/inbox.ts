@@ -4,7 +4,9 @@ import { messagesDb } from "./sqlite";
 import { storage } from "./storage";
 import { sendMessageToUser } from "./mqtt";
 import { checkCredentials } from "./portal-auth";
-import { isTelegramConfigured, notifyTelegram, type SentMessage } from "./telegram";
+import { isTelegramConfigured } from "./telegram";
+import { publishToTelegram } from "./telegram-topics";
+import { categoryLabel } from "./inbox-categories";
 
 // Messaggi che gli utenti inviano dall'app all'amministratore ("Contattaci").
 
@@ -45,58 +47,33 @@ messagesDb.exec(`
 export type ReplySource = "panel" | "telegram";
 type MessageSource = ReplySource | "user";
 
-// Notifiche Telegram collegate al messaggio ricevuto: rispondendo a una di queste si scrive all'utente.
-messagesDb.exec(`
-  CREATE TABLE IF NOT EXISTS telegram_links (
-    bot_id TEXT NOT NULL,
-    chat_id TEXT NOT NULL,
-    message_id INTEGER NOT NULL,
-    inbox_id INTEGER NOT NULL,
-    PRIMARY KEY (bot_id, chat_id, message_id)
-  );
-`);
-
-export function linkTelegramMessage(sent: SentMessage | null, inboxId: number) {
-  if (!sent) return;
-  messagesDb.prepare(
-    "INSERT OR REPLACE INTO telegram_links (bot_id, chat_id, message_id, inbox_id) VALUES (?, ?, ?, ?)",
-  ).run(sent.botId, sent.chatId, sent.messageId, inboxId);
-}
-
-export function findTelegramLink(botId: string, chatId: string, messageId: number): number | null {
-  const row = messagesDb.prepare(
-    "SELECT inbox_id FROM telegram_links WHERE bot_id = ? AND chat_id = ? AND message_id = ?",
-  ).get(botId, chatId, messageId) as { inbox_id: number } | undefined;
-  return row?.inbox_id ?? null;
-}
-
 /**
  * Risposta all'utente (dal pannello o da Telegram): diventa un nuovo messaggio utente (il piu' recente e' quello che
  * l'app mostra) ed e' spinta subito via MQTT. null se il messaggio ricevuto non esiste piu'.
  */
 export function replyToInbox(
   id: number, text: string, source: ReplySource,
-): { username: string; delivered: boolean } | null {
-  const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
+  /** Falso se il testo e' gia' stato scritto nella chat Telegram di quel cliente. */
+  mirror = true,
+): { username: string; category: string; delivered: boolean } | null {
+  const row = messagesDb.prepare("SELECT username, category FROM inbox WHERE id = ?").get(id) as
+    { username: string; category: string } | undefined;
   if (!row) return null;
   storage.createMessage({ username: row.username, message: text, status: "ACTIVE" });
   const delivered = sendMessageToUser(row.username, text);
-  messagesDb.transaction(() => {
-    messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, ?)").run(id, text, source);
+  const replyId = messagesDb.transaction(() => {
+    const inserted = messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, ?)")
+      .run(id, text, source);
     messagesDb.prepare(
       "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
     ).run(text, id);
+    return Number(inserted.lastInsertRowid);
   })();
-  return { username: row.username, delivered };
+  if (mirror) {
+    publishToTelegram({ kind: "support", inboxId: id, replyId, username: row.username, category: row.category, text });
+  }
+  return { username: row.username, category: row.category, delivered };
 }
-
-const CATEGORIES = {
-  renew: "Voglio rinnovare",
-  channel: "Un canale non funziona",
-  crash: "L'app si blocca",
-  contact: "Contattami",
-  friend: "Presenta un amico",
-} as const;
 
 // Toglie i caratteri di controllo e limita la lunghezza.
 const clean = (max: number) =>
@@ -192,7 +169,7 @@ const toApi = (r: any, replies: ReplyRow[]) => ({
   id: r.id as number,
   username: r.username as string,
   category: r.category as string,
-  categoryLabel: CATEGORIES[r.category as keyof typeof CATEGORIES] ?? r.category,
+  categoryLabel: categoryLabel(r.category),
   details: r.details as string,
   deviceModel: r.device_model as string,
   appVersion: r.app_version as string,
@@ -237,16 +214,9 @@ export function registerInboxRoutes(app: Express) {
       return res.status(500).json({ status: "error", error: "server_error" });
     }
 
-    void notifyTelegram(
-      [
-        `📩 ${m.username}${m.model ? `  (${m.model})` : ""}`,
-        CATEGORIES[m.category],
-        details,
-        "\n↩️ Usa «Rispondi» su questo messaggio per scrivere all'utente.",
-      ].filter(Boolean).join("\n"),
-    )
-      .then((sent) => linkTelegramMessage(sent, inboxId))
-      .catch((err) => console.error("[Inbox] collegamento Telegram fallito:", err));
+    publishToTelegram({
+      kind: "request", inboxId, username: m.username, category: m.category, text: details, model: m.model,
+    });
 
     res.status(201).json({ status: "ok" });
   });
@@ -296,21 +266,14 @@ export function registerInboxRoutes(app: Express) {
       if (overLimit([[`user:${username}`, 10, 10 * 60_000], ["all", 120, 60 * 60_000]])) {
         return res.status(429).json({ status: "error", error: "rate_limited" });
       }
-      messagesDb.transaction(() => {
-        messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, 'user')").run(id, message);
+      const replyId = messagesDb.transaction(() => {
+        const inserted = messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, 'user')")
+          .run(id, message);
         messagesDb.prepare("UPDATE inbox SET status = 'new' WHERE id = ?").run(id);
+        return Number(inserted.lastInsertRowid);
       })();
 
-      void notifyTelegram(
-        [
-          `💬 ${username} ha risposto`,
-          CATEGORIES[row.category as keyof typeof CATEGORIES] ?? row.category,
-          message,
-          "\n↩️ Usa «Rispondi» su questo messaggio per scrivere all'utente.",
-        ].join("\n"),
-      )
-        .then((sent) => linkTelegramMessage(sent, id))
-        .catch((err) => console.error("[Inbox] collegamento Telegram fallito:", err));
+      publishToTelegram({ kind: "user", inboxId: id, replyId, username, category: row.category, text: message });
 
       res.status(201).json({ status: "ok" });
     } catch (err) {

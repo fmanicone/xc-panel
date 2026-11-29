@@ -1,9 +1,12 @@
 import { messagesDb } from "./sqlite";
 import { botIdOf, notifyTelegram, readConfig } from "./telegram";
-import { findTelegramLink, linkTelegramMessage, replyToInbox } from "./inbox";
+import { replyToInbox } from "./inbox";
+import { categoryLabel } from "./inbox-categories";
+import { findTelegramLink, latestRequestOf, linkTelegramMessage, topicUser } from "./telegram-topics";
 
 // Risposte da Telegram: il pannello interroga il bot (long polling, non serve un indirizzo pubblico per un webhook).
-// Si accettano solo messaggi dalla chat configurata, in risposta a una notifica inviata dal pannello.
+// Si accettano solo messaggi dalla chat configurata: scritti nella chat di un cliente (argomento), oppure in risposta
+// a una notifica inviata dal pannello.
 
 const MAX_REPLY = 1000;
 const POLL_SECONDS = 25;
@@ -17,7 +20,10 @@ type Message = {
   text?: string;
   chat: { id: number; username?: string };
   from?: { is_bot?: boolean };
-  reply_to_message?: { message_id: number };
+  message_thread_id?: number;
+  reply_to_message?: { message_id: number; forum_topic_created?: unknown };
+  photo?: unknown; video?: unknown; voice?: unknown; audio?: unknown; document?: unknown; sticker?: unknown;
+  animation?: unknown; video_note?: unknown; contact?: unknown; location?: unknown;
 };
 type Update = { update_id: number; message?: Message };
 
@@ -35,17 +41,42 @@ async function handle(botId: string, configuredChat: string, message: Message) {
     (chat.username !== undefined && `@${chat.username}`.toLowerCase() === configuredChat.toLowerCase());
   if (!allowed || message.from?.is_bot) return;
 
-  const answer = (reply: string) => notifyTelegram(reply, message.message_id);
-  if (!message.reply_to_message) {
-    // I comandi (/start) non richiedono risposta.
-    if (text && !text.startsWith("/")) await answer("Per scrivere a un utente usa «Rispondi» sul suo messaggio.");
-    return;
+  const threadId = message.message_thread_id;
+  const answer = (reply: string) => notifyTelegram(reply, { replyTo: message.message_id, threadId });
+  // I messaggi di servizio (chat creata, rinominata...) non hanno testo ne' allegati e non richiedono risposta.
+  const attachment = [
+    message.photo, message.video, message.voice, message.audio, message.document, message.sticker,
+    message.animation, message.video_note, message.contact, message.location,
+  ].some((x) => x !== undefined);
+  if ((!text && !attachment) || text?.startsWith("/")) return;
+
+  const customer = threadId ? topicUser(botId, String(chat.id), threadId) : null;
+  // Dentro un argomento Telegram puo' indicare come "risposta" il messaggio che lo ha creato: non e' una scelta.
+  const target = message.reply_to_message;
+  const chosen = target && !target.forum_topic_created && target.message_id !== threadId ? target.message_id : null;
+  const linked = chosen ? findTelegramLink(botId, String(chat.id), chosen) : null;
+
+  let inboxId: number | null;
+  if (customer) {
+    // Nella chat di un cliente il testo va sempre a lui; "Rispondi" sceglie solo quale richiesta.
+    const sameCustomer = linked !== null && usernameOf(linked) === customer;
+    inboxId = sameCustomer ? linked : latestRequestOf(customer);
+    if (inboxId === null) {
+      await answer("⚠️ Non inviato: le richieste di questo cliente sono state eliminate dal pannello.");
+      return;
+    }
+  } else {
+    if (!chosen) {
+      await answer("Per scrivere a un utente apri la sua chat, oppure usa «Rispondi» sul suo messaggio.");
+      return;
+    }
+    inboxId = linked;
+    if (inboxId === null) {
+      await answer("⚠️ Non so a quale utente si riferisce questo messaggio. Rispondi dal pannello.");
+      return;
+    }
   }
-  const inboxId = findTelegramLink(botId, String(chat.id), message.reply_to_message.message_id);
-  if (inboxId === null) {
-    await answer("⚠️ Non so a quale utente si riferisce questo messaggio. Rispondi dal pannello.");
-    return;
-  }
+
   const reply = text?.trim();
   if (!reply) {
     await answer("⚠️ Non inviato: si possono mandare solo messaggi di testo.");
@@ -57,7 +88,8 @@ async function handle(botId: string, configuredChat: string, message: Message) {
   }
   let result: ReturnType<typeof replyToInbox>;
   try {
-    result = replyToInbox(inboxId, reply, "telegram");
+    // Scritto fuori dalla chat del cliente: va riportato anche li'.
+    result = replyToInbox(inboxId, reply, "telegram", !customer);
   } catch (err) {
     console.error("[Telegram] risposta non salvata:", err);
     await answer("⚠️ Non inviato: errore del pannello. Riprova.");
@@ -67,14 +99,21 @@ async function handle(botId: string, configuredChat: string, message: Message) {
     await answer("⚠️ Non inviato: il messaggio è stato eliminato dal pannello.");
     return;
   }
+  const label = categoryLabel(result.category);
   const confirmation = await answer(
-    result.delivered
-      ? `✅ Risposta inviata a ${result.username}.`
-      : `✅ Risposta salvata per ${result.username}: la vedrà appena apre l'app.`,
+    customer
+      ? `✅ ${result.delivered ? "Inviata" : "Salvata, la vedrà appena apre l'app"} · ${label}`
+      : result.delivered
+        ? `✅ Risposta inviata a ${result.username}.`
+        : `✅ Risposta salvata per ${result.username}: la vedrà appena apre l'app.`,
   );
-  // Anche rispondendo alla conferma si scrive allo stesso utente.
+  // Anche rispondendo alla conferma si scrive sulla stessa richiesta.
   linkTelegramMessage(confirmation, inboxId);
 }
+
+const usernameOf = (inboxId: number) =>
+  (messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(inboxId) as { username: string } | undefined)
+    ?.username;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

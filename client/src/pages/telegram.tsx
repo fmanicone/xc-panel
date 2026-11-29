@@ -41,11 +41,18 @@ export default function TelegramPage() {
     if (data) setChatId(data.chatId);
   }, [data?.chatId]);
 
+  const topics = useQuery<{ enabled: boolean | null; privateChat: boolean | null }>({
+    queryKey: ["/api/admin/telegram/topics"],
+    staleTime: 0,
+    enabled: data?.configured === true,
+  });
+
   const fail = (err: unknown) => toast({ title: "Errore", description: errorText(err), variant: "destructive" });
 
   const done = (status: TelegramStatus, title: string) => {
     queryClient.setQueryData(KEY, status);
     queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/telegram/topics"] });
     setBotToken("");
     setChatId(status.chatId);
     toast({ title });
@@ -158,6 +165,34 @@ export default function TelegramPage() {
           </p>
         </CardContent>
       </Card>
+
+      {data.configured && topics.data && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-3">
+              Una chat per cliente
+              <Badge variant={topics.data.enabled && topics.data.privateChat ? "default" : "outline"}>
+                {topics.data.enabled === null ? "Non verificabile" : topics.data.enabled && topics.data.privateChat ? "Attiva" : "Non attiva"}
+              </Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm space-y-2">
+            {topics.data.privateChat === false ? (
+              <p>Funziona solo con la chat ID della tua chat privata con il bot (un numero senza segno meno).</p>
+            ) : topics.data.enabled ? (
+              <p>Ogni cliente ha la sua chat con il bot: scrivi lì per rispondergli.</p>
+            ) : (
+              <p>
+                In @BotFather apri le impostazioni del bot e attiva gli argomenti per le chat private ("Threaded Mode").
+                Finché non è attiva arrivano le notifiche semplici, a cui rispondere con "Rispondi".
+              </p>
+            )}
+            <Button variant="outline" size="sm" onClick={() => topics.refetch()} disabled={topics.isFetching}>
+              Ricontrolla
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

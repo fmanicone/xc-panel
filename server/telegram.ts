@@ -10,6 +10,7 @@ import { z } from "zod";
 const CONFIG_FILE = path.join(process.cwd(), "data", "telegram.json");
 
 type Config = { token: string; chatId: string };
+export type SendOptions = { replyTo?: number; threadId?: number };
 /** Dove e' finito un messaggio inviato: serve a riconoscere le risposte. */
 export type SentMessage = { botId: string; chatId: string; messageId: number };
 
@@ -44,47 +45,62 @@ export function isTelegramConfigured(): boolean {
 /** La parte del token prima dei due punti identifica il bot e non e' segreta. */
 export const botIdOf = (token: string) => token.split(":")[0];
 
-/** Non lancia mai. In caso di errore restituisce il motivo, che non contiene il token. */
-async function send(
-  config: Config, text: string, replyTo?: number,
-): Promise<{ ok: true; sent: SentMessage | null } | { ok: false; error: string }> {
+type CallResult<T> = { ok: true; result: T } | { ok: false; error: string };
+
+/** Chiamata alla Bot API. Non lancia mai; il motivo di un errore non contiene il token. */
+export async function callTelegram<T>(token: string, method: string, body: object = {}): Promise<CallResult<T>> {
   try {
-    const res = await fetch(`https://api.telegram.org/bot${config.token}/sendMessage`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // Testo semplice (niente parse_mode): il contenuto arriva dagli utenti.
-      body: JSON.stringify({
-        chat_id: config.chatId, text, disable_web_page_preview: true,
-        ...(replyTo ? { reply_to_message_id: replyTo, allow_sending_without_reply: true } : {}),
-      }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
-    const body = (await res.json().catch(() => null)) as
-      | { description?: string; result?: { message_id?: number; chat?: { id?: number } } }
-      | null;
-    if (res.ok) {
-      const messageId = body?.result?.message_id;
-      const chatId = body?.result?.chat?.id;
-      const sent = messageId && chatId ? { botId: botIdOf(config.token), chatId: String(chatId), messageId } : null;
-      return { ok: true, sent };
-    }
-    return { ok: false, error: `Telegram ha rifiutato l'invio: ${body?.description ?? `HTTP ${res.status}`}` };
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; description?: string; result?: T } | null;
+    if (res.ok && json?.ok) return { ok: true, result: json.result as T };
+    return { ok: false, error: json?.description ?? `HTTP ${res.status}` };
   } catch (err) {
     // Non si usa il messaggio dell'errore: puo' contenere l'URL, quindi il token.
-    return { ok: false, error: `Telegram non raggiungibile (${(err as Error).name})` };
+    return { ok: false, error: `non raggiungibile (${(err as Error).name})` };
   }
 }
 
+export async function sendTelegram(
+  config: Config, text: string, options: SendOptions = {},
+): Promise<{ ok: true; sent: SentMessage | null } | { ok: false; error: string }> {
+  const result = await callTelegram<{ message_id?: number; chat?: { id?: number } }>(config.token, "sendMessage", {
+    chat_id: config.chatId,
+    // Testo semplice (niente parse_mode): il contenuto arriva dagli utenti.
+    text,
+    disable_web_page_preview: true,
+    ...(options.threadId ? { message_thread_id: options.threadId } : {}),
+    ...(options.replyTo
+      ? { reply_parameters: { message_id: options.replyTo, allow_sending_without_reply: true } }
+      : {}),
+  });
+  if (!result.ok) return result;
+  const messageId = result.result.message_id;
+  const chatId = result.result.chat?.id;
+  const sent = messageId && chatId ? { botId: botIdOf(config.token), chatId: String(chatId), messageId } : null;
+  return { ok: true, sent };
+}
+
 /** Un problema con Telegram non deve far fallire il messaggio dell'utente. */
-export async function notifyTelegram(text: string, replyTo?: number): Promise<SentMessage | null> {
+export async function notifyTelegram(text: string, options: SendOptions = {}): Promise<SentMessage | null> {
   const config = readConfig();
   if (!config) return null;
-  const result = await send(config, text, replyTo);
+  const result = await sendTelegram(config, text, options);
   if (!result.ok) {
-    console.log(`[Telegram] ${result.error}`);
+    console.log(`[Telegram] invio fallito: ${result.error}`);
     return null;
   }
   return result.sent;
+}
+
+/** Vero se in @BotFather sono attivi gli argomenti nella chat privata del bot. */
+export async function botHasTopics(token: string): Promise<boolean | null> {
+  const me = await callTelegram<{ has_topics_enabled?: boolean }>(token, "getMe");
+  return me.ok ? me.result.has_topics_enabled === true : null;
 }
 
 const tokenSchema = z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "Token non valido: copialo per intero da @BotFather");
@@ -115,6 +131,13 @@ function status() {
 export function registerTelegramRoutes(app: Express) {
   app.get("/api/admin/telegram", (_req, res) => {
     res.json(status());
+  });
+
+  // Chat separate per cliente: possibili solo in chat privata con gli argomenti attivi.
+  app.get("/api/admin/telegram/topics", async (_req, res) => {
+    const config = readConfig();
+    if (!config) return res.json({ enabled: null, privateChat: null });
+    res.json({ enabled: await botHasTopics(config.token), privateChat: /^\d+$/.test(config.chatId) });
   });
 
   app.put("/api/admin/telegram", (req, res) => {
@@ -156,8 +179,8 @@ export function registerTelegramRoutes(app: Express) {
     const token = parsed.data.botToken || current.token;
     const chatId = parsed.data.chatId || current.chatId;
     if (!token || !chatId) return res.status(400).json({ message: "Inserisci sia il token sia il chat ID" });
-    const result = await send({ token, chatId }, "✅ Prova dal pannello XCIPTV: le notifiche funzionano.");
-    if (!result.ok) return res.status(502).json({ message: result.error });
+    const result = await sendTelegram({ token, chatId }, "✅ Prova dal pannello XCIPTV: le notifiche funzionano.");
+    if (!result.ok) return res.status(502).json({ message: `Telegram ha rifiutato l'invio: ${result.error}` });
     res.json({ success: true });
   });
 }
