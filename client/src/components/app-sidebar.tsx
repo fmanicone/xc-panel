@@ -38,6 +38,7 @@ import {
   Heart,
   Inbox,
   Send,
+  CalendarClock,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -58,6 +59,7 @@ const communicationItems = [
   { title: "User Messages", url: "/messages", icon: MessageSquare },
   { title: "Inbox", url: "/inbox", icon: Inbox },
   { title: "Telegram", url: "/telegram", icon: Send },
+  { title: "Expiry Reminders", url: "/expiry", icon: CalendarClock },
   { title: "Broadcast Message", url: "/global-message", icon: Bell },
 ];
 
