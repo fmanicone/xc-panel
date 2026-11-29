@@ -24,6 +24,24 @@ messagesDb.exec(`
   );
 `);
 
+// Storico delle risposte. inbox.reply / replied_at conservano solo l'ultima.
+messagesDb.exec(`
+  CREATE TABLE IF NOT EXISTS inbox_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inbox_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    source TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS inbox_replies_inbox ON inbox_replies (inbox_id);
+  -- Risposte date prima dello storico: si riportano una volta, con provenienza sconosciuta.
+  INSERT INTO inbox_replies (inbox_id, text, source, created_at)
+    SELECT id, reply, NULL, replied_at FROM inbox
+    WHERE reply IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_replies r WHERE r.inbox_id = inbox.id);
+`);
+
+export type ReplySource = "panel" | "telegram";
+
 // Notifiche Telegram collegate al messaggio ricevuto: rispondendo a una di queste si scrive all'utente.
 messagesDb.exec(`
   CREATE TABLE IF NOT EXISTS telegram_links (
@@ -53,14 +71,19 @@ export function findTelegramLink(botId: string, chatId: string, messageId: numbe
  * Risposta all'utente (dal pannello o da Telegram): diventa un nuovo messaggio utente (il piu' recente e' quello che
  * l'app mostra) ed e' spinta subito via MQTT. null se il messaggio ricevuto non esiste piu'.
  */
-export function replyToInbox(id: number, text: string): { username: string; delivered: boolean } | null {
+export function replyToInbox(
+  id: number, text: string, source: ReplySource,
+): { username: string; delivered: boolean } | null {
   const row = messagesDb.prepare("SELECT username FROM inbox WHERE id = ?").get(id) as { username: string } | undefined;
   if (!row) return null;
   storage.createMessage({ username: row.username, message: text, status: "ACTIVE" });
   const delivered = sendMessageToUser(row.username, text);
-  messagesDb.prepare(
-    "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
-  ).run(text, id);
+  messagesDb.transaction(() => {
+    messagesDb.prepare("INSERT INTO inbox_replies (inbox_id, text, source) VALUES (?, ?, ?)").run(id, text, source);
+    messagesDb.prepare(
+      "UPDATE inbox SET status = 'read', reply = ?, replied_at = CURRENT_TIMESTAMP WHERE id = ?",
+    ).run(text, id);
+  })();
   return { username: row.username, delivered };
 }
 
@@ -115,7 +138,9 @@ function clientIp(req: Request): string {
 // SQLite salva CURRENT_TIMESTAMP in UTC senza fuso.
 const toIso = (s: string | null) => (s ? `${s.replace(" ", "T")}Z` : null);
 
-const toApi = (r: any) => ({
+type ReplyRow = { inbox_id: number; text: string; source: ReplySource | null; created_at: string | null };
+
+const toApi = (r: any, replies: ReplyRow[]) => ({
   id: r.id as number,
   username: r.username as string,
   category: r.category as string,
@@ -124,8 +149,7 @@ const toApi = (r: any) => ({
   deviceModel: r.device_model as string,
   appVersion: r.app_version as string,
   status: r.status as "new" | "read",
-  reply: r.reply as string | null,
-  repliedAt: toIso(r.replied_at),
+  replies: replies.map((x) => ({ text: x.text, source: x.source, createdAt: toIso(x.created_at) })),
   createdAt: toIso(r.created_at),
 });
 
@@ -182,7 +206,12 @@ export function registerInboxRoutes(app: Express) {
   app.get("/api/admin/inbox", (_req, res) => {
     const rows = messagesDb.prepare("SELECT * FROM inbox ORDER BY id DESC LIMIT 1000").all();
     const unread = (messagesDb.prepare("SELECT COUNT(*) c FROM inbox WHERE status = 'new'").get() as any).c;
-    res.json({ items: rows.map(toApi), unread, telegram: isTelegramConfigured() });
+    const history = new Map<number, ReplyRow[]>();
+    for (const reply of messagesDb.prepare("SELECT * FROM inbox_replies ORDER BY id").all() as ReplyRow[]) {
+      history.set(reply.inbox_id, [...(history.get(reply.inbox_id) ?? []), reply]);
+    }
+    const items = rows.map((r: any) => toApi(r, history.get(r.id) ?? []));
+    res.json({ items, unread, telegram: isTelegramConfigured() });
   });
 
   app.put("/api/admin/inbox/:id", (req, res) => {
@@ -194,6 +223,7 @@ export function registerInboxRoutes(app: Express) {
   });
 
   app.delete("/api/admin/inbox/:id", (req, res) => {
+    messagesDb.prepare("DELETE FROM inbox_replies WHERE inbox_id = ?").run(Number(req.params.id));
     messagesDb.prepare("DELETE FROM inbox WHERE id = ?").run(Number(req.params.id));
     res.status(204).send();
   });
@@ -202,7 +232,7 @@ export function registerInboxRoutes(app: Express) {
     const parsed = replySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Message is required (max 1000 characters)" });
     try {
-      const result = replyToInbox(Number(req.params.id), parsed.data.message);
+      const result = replyToInbox(Number(req.params.id), parsed.data.message, "panel");
       if (!result) return res.status(404).json({ message: "Message not found" });
       res.json({ success: true, delivered: result.delivered });
     } catch (err) {

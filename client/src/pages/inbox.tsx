@@ -21,14 +21,15 @@ export type InboxItem = {
   deviceModel: string;
   appVersion: string;
   status: "new" | "read";
-  reply: string | null;
-  repliedAt: string | null;
+  replies: { text: string; source: "panel" | "telegram" | null; createdAt: string | null }[];
   createdAt: string | null;
 };
 
 export type InboxData = { items: InboxItem[]; unread: number; telegram: boolean };
 
 export const INBOX_KEY = ["/api/admin/inbox"];
+
+const SOURCES = { panel: "pannello", telegram: "Telegram" };
 
 const formatDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" }) : "";
@@ -151,10 +152,17 @@ export default function InboxPage() {
                 <p className="font-medium">{m.categoryLabel}</p>
                 {m.details && <p className="whitespace-pre-wrap break-words">{m.details}</p>}
               </div>
-              {m.reply && (
-                <p className="text-sm text-muted-foreground border-l-2 pl-3 whitespace-pre-wrap break-words">
-                  Risposta del {formatDate(m.repliedAt)}: {m.reply}
-                </p>
+              {m.replies.length > 0 && (
+                <div className="border-l-2 pl-3 space-y-2" data-testid="inbox-replies">
+                  {m.replies.map((r, index) => (
+                    <div key={index} className="text-sm">
+                      <p className="text-xs text-muted-foreground">
+                        {[formatDate(r.createdAt), r.source && `da ${SOURCES[r.source]}`].filter(Boolean).join(" · ")}
+                      </p>
+                      <p className="whitespace-pre-wrap break-words">{r.text}</p>
+                    </div>
+                  ))}
+                </div>
               )}
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={() => { setReplyTo(m); setReplyText(""); }}>

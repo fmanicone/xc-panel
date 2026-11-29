@@ -57,7 +57,7 @@ async function handle(botId: string, configuredChat: string, message: Message) {
   }
   let result: ReturnType<typeof replyToInbox>;
   try {
-    result = replyToInbox(inboxId, reply);
+    result = replyToInbox(inboxId, reply, "telegram");
   } catch (err) {
     console.error("[Telegram] risposta non salvata:", err);
     await answer("⚠️ Non inviato: errore del pannello. Riprova.");
