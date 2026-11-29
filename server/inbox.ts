@@ -29,6 +29,7 @@ const CATEGORIES = {
   channel: "Un canale non funziona",
   crash: "L'app si blocca",
   contact: "Contattami",
+  friend: "Presenta un amico",
 } as const;
 
 // Toglie i caratteri di controllo e limita la lunghezza.
@@ -36,14 +37,19 @@ const clean = (max: number) =>
   z.string().max(2000).optional().default("")
     .transform((s) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max));
 
+const NEEDS_DETAILS = ["channel", "crash", "contact"];
+
 const contactSchema = z.object({
   username: z.string().trim().min(1).max(100).regex(/^[^\u0000-\u001f\u007f]+$/),
-  category: z.enum(["renew", "channel", "crash", "contact"]),
+  category: z.enum(["renew", "channel", "crash", "contact", "friend"]),
   details: clean(500),
+  friendContact: clean(100),
   deviceId: clean(64),
   model: clean(80),
   version: clean(40),
-});
+}).refine((m) => m.category !== "friend" || m.friendContact.length > 0, { message: "friendContact is required" })
+  // Per le segnalazioni la descrizione del problema e' obbligatoria.
+  .refine((m) => !NEEDS_DETAILS.includes(m.category) || m.details.length > 0, { message: "details is required" });
 
 const replySchema = z.object({ message: z.string().trim().min(1).max(1000) });
 
@@ -89,6 +95,10 @@ export function registerInboxRoutes(app: Express) {
     const parsed = contactSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ status: "error", error: "invalid_request" });
     const m = parsed.data;
+    // Il contatto dell'amico va in testa ai dettagli, cosi' compare nel pannello e nella notifica.
+    const details = m.category === "friend"
+      ? [`Contatto amico: ${m.friendContact}`, m.details].filter(Boolean).join("\n")
+      : m.details;
     const ip = clientIp(req);
 
     const unread = (messagesDb.prepare("SELECT COUNT(*) c FROM inbox WHERE status = 'new'").get() as any).c;
@@ -107,7 +117,7 @@ export function registerInboxRoutes(app: Express) {
       messagesDb.prepare(
         `INSERT INTO inbox (username, category, details, device_id, device_model, app_version, ip)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(m.username, m.category, m.details, m.deviceId, m.model, m.version, ip);
+      ).run(m.username, m.category, details, m.deviceId, m.model, m.version, ip);
     } catch (err) {
       console.error("[Inbox] salvataggio fallito:", err);
       return res.status(500).json({ status: "error", error: "server_error" });
@@ -117,7 +127,7 @@ export function registerInboxRoutes(app: Express) {
       [
         `📩 ${m.username}${m.model ? `  (${m.model})` : ""}`,
         CATEGORIES[m.category],
-        m.details,
+        details,
       ].filter(Boolean).join("\n"),
     );
 
