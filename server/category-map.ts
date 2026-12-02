@@ -22,6 +22,13 @@ mainDb.exec(`
     target_name TEXT,
     PRIMARY KEY (kind, custom_id)
   );
+  CREATE TABLE IF NOT EXISTS category_order (
+    kind TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    cat_id TEXT NOT NULL,
+    cat_name TEXT,
+    PRIMARY KEY (kind, position)
+  );
   CREATE TABLE IF NOT EXISTS category_map_config (
     k TEXT PRIMARY KEY,
     v TEXT
@@ -44,6 +51,16 @@ function allRows(): Row[] {
   }));
 }
 
+type OrderItem = { id: string; name: string };
+
+/** Ordine delle categorie scelto nel pannello, per tipo. Id come nelle app: del principale cosi' come sono, del portale personalizzato "x_<id>". */
+function allOrder(): Record<Kind, OrderItem[]> {
+  const out: Record<Kind, OrderItem[]> = { vod: [], series: [] };
+  const rows = mainDb.prepare("SELECT kind, cat_id, cat_name FROM category_order ORDER BY kind, position").all() as any[];
+  for (const r of rows) if (r.kind === "vod" || r.kind === "series") out[r.kind as Kind].push({ id: r.cat_id, name: r.cat_name ?? "" });
+  return out;
+}
+
 /**
  * Blocco "catmap" per le app: { unmapped, vod: { "<id categoria portale>": "<id categoria principale>" | "keep" | "hide" }, series: {...} }.
  * Se non c'e' nessuna regola e il comportamento e' quello predefinito, il blocco si omette (null).
@@ -51,9 +68,13 @@ function allRows(): Row[] {
 export function catmapPayload(): object | null {
   const rows = allRows();
   const unmapped = getUnmapped();
-  if (!rows.length && unmapped === "name") return null;
+  const ord = allOrder();
+  const hasOrder = ord.vod.length > 0 || ord.series.length > 0;
+  if (!rows.length && unmapped === "name" && !hasOrder) return null;
   const out: any = { unmapped, vod: {}, series: {} };
   for (const r of rows) out[r.kind][r.customId] = r.action === "merge" ? r.targetId : r.action;
+  // Ordine delle categorie: solo se scelto (le app mettono in coda quelle che non vi compaiono).
+  if (hasOrder) out.order = { vod: ord.vod.map((o) => o.id), series: ord.series.map((o) => o.id) };
   return out;
 }
 
@@ -92,6 +113,7 @@ export function registerCategoryMapRoutes(app: Express, requireAuth: RequestHand
     res.json({
       config: { testUser: getCfg("test_user"), hasPassword: !!getCfg("test_pass"), unmapped: getUnmapped() },
       entries: allRows(),
+      order: allOrder(),
     });
   });
 
@@ -123,6 +145,7 @@ export function registerCategoryMapRoutes(app: Express, requireAuth: RequestHand
       vod: { main: mv, custom: cv },
       series: { main: ms, custom: cs },
       entries: allRows(),
+      order: allOrder(),
       unmapped: getUnmapped(),
     });
   });
@@ -147,5 +170,26 @@ export function registerCategoryMapRoutes(app: Express, requireAuth: RequestHand
       }
     })();
     res.json({ entries: allRows() });
+  });
+
+  /** Salva l'ordine delle categorie di un tipo (elenco completo nell'ordine voluto; vuoto = ordine del server). */
+  app.put("/api/admin/category-order", requireAuth, (req, res) => {
+    const kind = req.body?.kind;
+    if (kind !== "vod" && kind !== "series") return res.status(400).json({ message: "Invalid kind" });
+    const items: any[] = Array.isArray(req.body?.items) ? req.body.items : [];
+    const seen = new Set<string>();
+    const clean: OrderItem[] = [];
+    for (const it of items) {
+      const id = String(it?.id ?? "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      clean.push({ id, name: String(it?.name ?? "") });
+    }
+    const ins = mainDb.prepare("INSERT INTO category_order (kind, position, cat_id, cat_name) VALUES (?, ?, ?, ?)");
+    mainDb.transaction(() => {
+      mainDb.prepare("DELETE FROM category_order WHERE kind = ?").run(kind);
+      clean.forEach((it, i) => ins.run(kind, i, it.id, it.name));
+    })();
+    res.json({ order: allOrder() });
   });
 }
