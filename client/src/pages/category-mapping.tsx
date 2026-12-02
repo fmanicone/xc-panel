@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { Download, Save } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsUp, Download, Save } from "lucide-react";
 
 type Kind = "vod" | "series";
 type Action = "merge" | "keep" | "hide";
@@ -19,6 +19,7 @@ type Entry = { kind: Kind; customId: string; customName: string; action: Action;
 type Rule = { action: Action; targetId: string };
 type Data = Record<Kind, { main: Fetched; custom: Fetched }>;
 
+type OrderItem = { id: string; name: string };
 const norm = (s: string) => s.trim().toLowerCase();
 const LABEL: Record<Kind, string> = { vod: "Movies", series: "Series" };
 
@@ -37,6 +38,8 @@ export default function CategoryMappingPage() {
   const [data, setData] = useState<Data | null>(null);
   const [rules, setRules] = useState<Record<Kind, Record<string, Rule>>>({ vod: {}, series: {} });
   const [busy, setBusy] = useState(false);
+  // Order chosen so far (ids as the apps use them: Portal 1 ids as they are, custom portal ones as "x_<id>").
+  const [orderIds, setOrderIds] = useState<Record<Kind, string[]>>({ vod: [], series: [] });
 
   useEffect(() => { load(); }, []);
 
@@ -87,6 +90,7 @@ export default function CategoryMappingPage() {
       const d = await (await apiRequest("POST", "/api/admin/category-map/fetch")).json();
       setSaved(d.entries);
       setData(d);
+      setOrderIds({ vod: (d.order?.vod ?? []).map((o: OrderItem) => o.id), series: (d.order?.series ?? []).map((o: OrderItem) => o.id) });
       setRules({ vod: initialRules("vod", d, d.entries), series: initialRules("series", d, d.entries) });
     } catch (e: any) {
       toast({ title: "Error", description: String(e?.message ?? e), variant: "destructive" });
@@ -95,6 +99,38 @@ export default function CategoryMappingPage() {
 
   function setRule(kind: Kind, id: string, patch: Partial<Rule>) {
     setRules((r) => ({ ...r, [kind]: { ...r[kind], [id]: { ...r[kind][id], ...patch } } }));
+  }
+
+  /** Categories the apps will show for a kind: all of Portal 1 plus the custom ones kept separate (merged/hidden ones are not listed). */
+  function displayedOrder(kind: Kind): OrderItem[] {
+    if (!data) return [];
+    const avail: OrderItem[] = data[kind].main.items.map((c) => ({ id: c.id, name: c.name }));
+    for (const c of data[kind].custom.items) if (rules[kind][c.id]?.action === "keep") avail.push({ id: `x_${c.id}`, name: c.name.trim() });
+    const byId = new Map(avail.map((a) => [a.id, a]));
+    const out: OrderItem[] = [];
+    for (const id of orderIds[kind]) { const a = byId.get(id); if (a) { out.push(a); byId.delete(id); } }
+    for (const a of avail) if (byId.has(a.id)) out.push(a);
+    return out;
+  }
+
+  function moveItem(kind: Kind, index: number, to: number) {
+    const list = displayedOrder(kind);
+    if (to < 0 || to >= list.length || to === index) return;
+    const [it] = list.splice(index, 1);
+    list.splice(to, 0, it);
+    setOrderIds((o) => ({ ...o, [kind]: list.map((x) => x.id) }));
+  }
+
+  async function saveOrder(kind: Kind, reset = false) {
+    const items = reset ? [] : displayedOrder(kind);
+    setBusy(true);
+    try {
+      await apiRequest("PUT", "/api/admin/category-order", { kind, items });
+      if (reset) setOrderIds((o) => ({ ...o, [kind]: [] }));
+      toast({ title: "Saved", description: reset ? "Order reset to the server's order" : "Apps receive the new order the next time they read the configuration" });
+    } catch (e: any) {
+      toast({ title: "Error", description: String(e?.message ?? e), variant: "destructive" });
+    } finally { setBusy(false); }
   }
 
   const missingTarget = useMemo(() => {
@@ -181,6 +217,31 @@ export default function CategoryMappingPage() {
               })}
             </TableBody>
           </Table>
+        )}
+        {(main.items.length > 0 || custom.items.length > 0) && (
+          <div className="space-y-2 pt-4">
+            <h3 className="text-sm font-medium">Order of the categories in the apps</h3>
+            <p className="text-sm text-muted-foreground">
+              Portal 1 categories and the custom ones kept separate, in the order the apps show them. Categories you add later go to the end.
+              Merging or hiding a category above changes this list (save the mapping first).
+            </p>
+            <div className="max-h-[480px] overflow-y-auto rounded-md border">
+              {displayedOrder(kind).map((it, i, all) => (
+                <div key={it.id} className="flex items-center gap-2 border-b px-3 py-1.5 last:border-b-0">
+                  <span className="w-8 text-right text-xs text-muted-foreground">{i + 1}</span>
+                  <span className="flex-1 truncate text-sm">{it.name}</span>
+                  {it.id.startsWith("x_") && <Badge variant="secondary">custom</Badge>}
+                  <Button size="icon" variant="ghost" className="h-7 w-7" disabled={i === 0} onClick={() => moveItem(kind, i, 0)} title="Move to top"><ChevronsUp className="h-4 w-4" /></Button>
+                  <Button size="icon" variant="ghost" className="h-7 w-7" disabled={i === 0} onClick={() => moveItem(kind, i, i - 1)} title="Move up"><ArrowUp className="h-4 w-4" /></Button>
+                  <Button size="icon" variant="ghost" className="h-7 w-7" disabled={i === all.length - 1} onClick={() => moveItem(kind, i, i + 1)} title="Move down"><ArrowDown className="h-4 w-4" /></Button>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <Button onClick={() => saveOrder(kind)} disabled={busy}><Save className="mr-2 h-4 w-4" />Save order</Button>
+              <Button variant="outline" onClick={() => saveOrder(kind, true)} disabled={busy}>Reset to server order</Button>
+            </div>
+          </div>
         )}
       </div>
     );
