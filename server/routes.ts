@@ -15,6 +15,7 @@ import multer from "multer";
 import { registerWireguardRoutes, wgApiResponse } from "./wireguard";
 import { registerPublicPages } from "./public-pages";
 import { registerDemoPlaylistRoutes } from "./demo-playlist";
+import { catmapPayload, registerCategoryMapRoutes } from "./category-map";
 import { registerInboxRoutes, replyMessageIds } from "./inbox";
 import { registerTelegramRoutes } from "./telegram";
 import { registerExpiryRoutes } from "./expiry-job";
@@ -215,6 +216,7 @@ export async function registerRoutes(
   registerExpiryRoutes(app);
   startTelegramReplies();
   registerDemoPlaylistRoutes(app, requireAuth);
+  registerCategoryMapRoutes(app, requireAuth);
   registerWireguardRoutes(app, requireAuth);
 
   // Servizio di attivazione (login_type "mac" / "activation")
@@ -867,6 +869,8 @@ export async function registerRoutes(
           },
           button: encode(buttonData, key2 + "buttons"),
           settings: encode(settingsData, key2 + "sett"),
+          // Mappatura delle categorie del portale personalizzato film/serie (assente se non configurata).
+          ...((cm) => (cm ? { catmap: encode(" " + JSON.stringify(cm), key2 + "catmap") } : {}))(catmapPayload()),
           admobconfig: {
             admob_enabled: "no",
           },
